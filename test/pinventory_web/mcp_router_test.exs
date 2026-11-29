@@ -633,7 +633,10 @@ defmodule PinventoryWeb.MCPRouterTest do
       result = call(secret, "edit_naming_convention", %{text: "Stale", version: 0})
 
       assert result["isError"]
-      assert text(result) =~ "now at version 1, not 0. Nothing was changed."
+
+      assert text(result) =~
+               "changed since version 0 and is now at version 1. Nothing was changed."
+
       assert Pinventory.NamingConvention.current().text == "Use plurals."
     end
   end

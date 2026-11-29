@@ -38,9 +38,10 @@ defmodule Pinventory.NamingConvention do
   Saves `text` as a new version on top of version `base`, the version the
   editor started from.
 
-  When another save has landed since `base`, nothing is written and
-  `{:error, :stale, newest}` is returned. Saving the same text as `base`
-  writes nothing and returns `base`. Open pages hear about a save through
+  When the saved text has changed since `base`, nothing is written and
+  `{:error, :stale, newest}` is returned. Saves that left the text as it was
+  at `base` don't block. Saving the same text as the newest version writes
+  nothing and returns it. Open pages hear about a save through
   `Pinventory.LiveEdits`.
   """
   @spec save(Scope.t(), non_neg_integer(), String.t()) ::
@@ -49,19 +50,20 @@ defmodule Pinventory.NamingConvention do
     user_id = Audit.actor_id(scope)
     via_token_name = scope.api_token && scope.api_token.name
 
-    changeset =
-      Version.changeset(%Version{}, %{
-        number: base + 1,
-        text: text,
-        user_id: user_id,
-        via_token_name: via_token_name
-      })
-
     Repo.transaction(fn ->
       newest = current()
+      base_version = Repo.get_by(Version, number: base)
+
+      changeset =
+        Version.changeset(%Version{}, %{
+          number: newest.number + 1,
+          text: text,
+          user_id: user_id,
+          via_token_name: via_token_name
+        })
 
       cond do
-        newest.number != base -> Repo.rollback({:stale, newest})
+        base_version == nil or base_version.text != newest.text -> Repo.rollback({:stale, newest})
         Ecto.Changeset.get_field(changeset, :text) == newest.text -> newest
         true -> changeset |> Repo.insert() |> insert_result()
       end

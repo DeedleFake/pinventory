@@ -258,7 +258,7 @@ defmodule PinventoryWeb.MCPRouter do
 
   @description """
   Replace the item naming convention with new Markdown text. Only change it when the user asks you to.
-  Send the full new text and the version from get_naming_convention. If someone saved a newer version since, nothing is changed; call get_naming_convention, apply your edit to its text, and try again.
+  Send the full new text and the version from get_naming_convention. If someone saved different text since that version, nothing is changed; call get_naming_convention, apply your edit to its text, and try again.
   Returns the convention like get_naming_convention does.
   """
   tool :edit_naming_convention, idempotent: true, destructive: false do
@@ -278,7 +278,7 @@ defmodule PinventoryWeb.MCPRouter do
       {:error, :stale, newest} ->
         {:reply,
          Tool.error(
-           "The naming convention is now at version #{newest.number}, not #{version}. " <>
+           "The naming convention changed since version #{version} and is now at version #{newest.number}. " <>
              "Nothing was changed. Call get_naming_convention, apply your edit to its text, and try again."
          ), session}
 

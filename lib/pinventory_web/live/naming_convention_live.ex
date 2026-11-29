@@ -517,8 +517,11 @@ defmodule PinventoryWeb.NamingConventionLive do
   # place; edited text stays and the warning shows.
   defp reconcile(socket, newest) do
     cond do
-      newest.number == socket.assigns.base.number ->
+      newest.text == socket.assigns.base.text ->
         socket
+        |> assign(:base, newest)
+        |> assign(:stale, nil)
+        |> assign(:versions, NamingConvention.versions())
 
       socket.assigns.dirty? ->
         socket
