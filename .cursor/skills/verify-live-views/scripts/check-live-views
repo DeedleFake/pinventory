@@ -87,8 +87,8 @@ set_run items '"pick"' \
 # invites: the Users tab's pending invites stream, from load_tab(:users).
 set_run invites '"pick"' \
   "$(anchor $SETTINGS 'subscribe\([^)]*invite')" \
-  "$(anchor $SETTINGS 'def handle_event\("revoke"(?:(?!\n  def ).)*?\{:error, _\} ->')" \
-  "$(anchor $SETTINGS 'def handle_event\("revoke"(?:(?!\n  def ).)*?\{:error, _\} ->[^\n]*\n[^\n]*stream\(socket, :invites')"
+  "$(anchor $SETTINGS 'defp revoke_invite\((?:(?!\n  defp? ).)*?\{:error, _\} ->')" \
+  "$(anchor $SETTINGS 'defp revoke_invite\((?:(?!\n  defp? ).)*?\{:error, _\} ->[^\n]*\n[^\n]*stream\(socket, :invites')"
 FACTS=(Kind Subscribes ToleratesMissing RefreshOnRefusal)
 
 echo "code facts (model constants):"

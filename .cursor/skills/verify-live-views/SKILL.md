@@ -57,8 +57,8 @@ The script prints `code facts` first, one line per run. Each is a model constant
 |---|---|
 | `Kind` | not read: `"block"` for `location` (the delete guard), `"pick"` for the others |
 | `Subscribes` | a subscription covering the list's rows: `PubSub` or `LiveEdits.subscribe(` in `locations_live.ex`; `subscribe({:item` in `location_live.ex`; `subscribe({:location` or `{:locations` in `edit_item_live.ex`; `subscribe(` in `items_live.ex`; a `subscribe(` naming invites in `settings.ex`. FALSE on every page today |
-| `ToleratesMissing` | `locations`: no `FloorPlans.get_floor!(` in `locations_live.ex` (FALSE today). `item`: `Items.validate_locations_exist/3`, which returns an error. `invites`: the `revoke` handler's `{:error, _} ->` branch. TRUE for `location` and `items` |
-| `RefreshOnRefusal` | `location`: `open_delete_modal/1` calling `refresh_location_items/1`. `item`: the save's `ItemLocation` error branch calling `Locations.list(`. `items`: `handle_params/3` reloading `location_options`. `invites`: the `revoke` error branch re-streaming `:invites`. FALSE on every page today |
+| `ToleratesMissing` | `locations`: no `FloorPlans.get_floor!(` in `locations_live.ex` (FALSE today). `item`: `Items.validate_locations_exist/3`, which returns an error. `invites`: the `{:error, _} ->` branch of `revoke_invite/2`, which the `revoke` handler calls. TRUE for `location` and `items` |
+| `RefreshOnRefusal` | `location`: `open_delete_modal/1` calling `refresh_location_items/1`. `item`: the save's `ItemLocation` error branch calling `Locations.list(`. `items`: `handle_params/3` reloading `location_options`. `invites`: that branch re-streaming `:invites`. FALSE on every page today |
 
 When a rule fails:
 
@@ -109,6 +109,6 @@ Move the sync commit forward only after you confirm, at the new commit, that the
 - `lib/pinventory_web/live/location_live.ex`: `handle_params/3`, the `LiveEdits` subscription, `open_delete_modal/1`, `delete_blocked?/1`, `refresh_location_items/1`, `confirm_delete`
 - `lib/pinventory_web/live/edit_item_live.ex`: `load_item/2` (`Locations.list()`), the `save` handler's error branches, the `LiveEdits` subscription
 - `lib/pinventory_web/live/items_live.ex`: `mount/3`, `handle_params/3`
-- `lib/pinventory_web/live/user_live/settings.ex`: `load_tab(:users)`, `handle_event/3` for `revoke`
+- `lib/pinventory_web/live/user_live/settings.ex`: `load_tab(:users)`, `handle_event/3` for `revoke`, `revoke_invite/2`
 - `lib/pinventory/items.ex`: `validate_locations_exist/3`
 - `lib/pinventory/accounts.ex`: `revoke_invite/1`, `list_pending_invites/0`
