@@ -137,15 +137,19 @@ defmodule PinventoryWeb.UserLive.Login do
   # Passkey ceremony. The challenge lives in this LiveView process: a
   # reconnect drops it and the user just presses the button again.
   def handle_event("passkey_start", _params, socket) do
-    begin_opts =
-      if socket.assigns.reauth?, do: [user: socket.assigns.current_scope.user], else: []
+    if socket.assigns.passkey_ceremony != nil do
+      {:noreply, socket}
+    else
+      begin_opts =
+        if socket.assigns.reauth?, do: [user: socket.assigns.current_scope.user], else: []
 
-    {options, ceremony} = Accounts.begin_passkey_authentication(begin_opts)
+      {options, ceremony} = Accounts.begin_passkey_authentication(begin_opts)
 
-    {:noreply,
-     socket
-     |> assign(:passkey_ceremony, ceremony)
-     |> push_event("passkey:authenticate", %{options: options})}
+      {:noreply,
+       socket
+       |> assign(:passkey_ceremony, ceremony)
+       |> push_event("passkey:authenticate", %{options: options})}
+    end
   end
 
   def handle_event("passkey_assertion", %{"credential" => raw}, socket) do

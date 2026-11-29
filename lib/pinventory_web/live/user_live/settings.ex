@@ -908,12 +908,16 @@ defmodule PinventoryWeb.UserLive.Settings do
     user = socket.assigns.current_scope.user
 
     if sudo?(socket) do
-      {options, ceremony} = Accounts.begin_passkey_registration(user)
+      if socket.assigns.passkey_ceremony != nil do
+        {:noreply, socket}
+      else
+        {options, ceremony} = Accounts.begin_passkey_registration(user)
 
-      {:noreply,
-       socket
-       |> assign(:passkey_ceremony, ceremony)
-       |> push_event("passkey:register", %{options: options})}
+        {:noreply,
+         socket
+         |> assign(:passkey_ceremony, ceremony)
+         |> push_event("passkey:register", %{options: options})}
+      end
     else
       {:noreply, require_sudo_redirect(socket)}
     end
