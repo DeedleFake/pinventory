@@ -67,7 +67,12 @@ CONSTANTS
     \* section_dirty?/2 and reloads only the clean ones, and stock counts as
     \* dirty while its draft differs from the baseline. When FALSE, reconcile
     \* reloads edited stock in place and drops the draft.
-    ReconcileKeepsEditedStock
+    ReconcileKeepsEditedStock,
+    \* McpRouter's error_message/2 builds the below_zero and not_enough
+    \* replies without assuming the location still exists. When FALSE it
+    \* reads Locations.get(id).name after the refused write, and a location
+    \* deleted in between raises in the tool call.
+    ErrorNameNilSafe
 
 ASSUME Max \in Nat /\ Max >= 1 /\ MaxWrites \in Nat
 
@@ -85,16 +90,20 @@ VARIABLES
     locExists,   \* locations rows
     page,        \* per edit-page session state (socket assigns)
     agent,       \* MCP read snapshot, used only when ~AgentReadsInTx
+    reply,       \* location a refused MCP write's error reply names, or NoLoc
     writes,      \* ghost: number of committed writes, to bound the state space
     bad          \* ghost: which properties some step has broken
 
-vars == <<itemExists, stock, locExists, page, agent, writes, bad>>
+vars == <<itemExists, stock, locExists, page, agent, reply, writes, bad>>
+
+NoLoc == "none"
 
 ClosedPage == [state |-> "closed", baseStock |-> Zero, draft |-> Zero, fields |-> FALSE,
                stale |-> FALSE, staleStock |-> Zero]
 
 NoBad == [lostUpdate |-> FALSE, pageOverMax |-> FALSE, agentOverMax |-> FALSE,
-          moveTotal |-> FALSE, stockDiscarded |-> FALSE, draftDropped |-> FALSE]
+          moveTotal |-> FALSE, stockDiscarded |-> FALSE, draftDropped |-> FALSE,
+          agentCrash |-> FALSE]
 
 Init ==
     /\ itemExists = TRUE
@@ -102,6 +111,7 @@ Init ==
     /\ locExists = [l \in Locs |-> TRUE]
     /\ page = [p \in Pages |-> ClosedPage]
     /\ agent = [phase |-> "idle", snap |-> Zero]
+    /\ reply = NoLoc
     /\ writes = 0
     /\ bad = NoBad
 
@@ -142,18 +152,18 @@ Open(p) ==
     /\ itemExists
     /\ page' = [page EXCEPT ![p] = [ClosedPage EXCEPT
                    !.state = "editing", !.baseStock = stock, !.draft = stock]]
-    /\ UNCHANGED <<itemExists, stock, locExists, agent, writes, bad>>
+    /\ UNCHANGED <<itemExists, stock, locExists, agent, reply, writes, bad>>
 
 Close(p) ==
     /\ page[p].state = "editing"
     /\ page' = [page EXCEPT ![p] = ClosedPage]
-    /\ UNCHANGED <<itemExists, stock, locExists, agent, writes, bad>>
+    /\ UNCHANGED <<itemExists, stock, locExists, agent, reply, writes, bad>>
 
 \* handle_event("set_quantity"): DraftStock.parse_quantity/1 accepts 0..max.
 Type(p, l, n) ==
     /\ page[p].state = "editing"
     /\ page' = [page EXCEPT ![p].draft[l] = n]
-    /\ UNCHANGED <<itemExists, stock, locExists, agent, writes, bad>>
+    /\ UNCHANGED <<itemExists, stock, locExists, agent, reply, writes, bad>>
 
 \* handle_event("adjust"): DraftStock.adjust/3 clamps at 0, and at Max when
 \* AdjustCapsAtMax. The + button is also disabled at Max, which the model
@@ -164,14 +174,14 @@ Adjust(p, l, d) ==
         n == IF AdjustCapsAtMax /\ lo > Max THEN Max ELSE lo
     IN /\ page[p].state = "editing"
        /\ page' = [page EXCEPT ![p].draft[l] = n]
-       /\ UNCHANGED <<itemExists, stock, locExists, agent, writes, bad>>
+       /\ UNCHANGED <<itemExists, stock, locExists, agent, reply, writes, bad>>
 
 \* Typing a new name or notes.
 EditFields(p) ==
     /\ page[p].state = "editing"
     /\ ~page[p].fields
     /\ page' = [page EXCEPT ![p].fields = TRUE]
-    /\ UNCHANGED <<itemExists, stock, locExists, agent, writes, bad>>
+    /\ UNCHANGED <<itemExists, stock, locExists, agent, reply, writes, bad>>
 
 \* reconcile/2 with the refetched item, for a page whose item still exists.
 \* It compares the page's base item with the latest one, section by section,
@@ -218,7 +228,7 @@ Save(p) ==
              /\ UNCHANGED <<itemExists, stock, locExists, writes>>
           \/ /\ out = "error"
              /\ UNCHANGED <<itemExists, stock, locExists, page, writes, bad>>
-       /\ UNCHANGED agent
+       /\ UNCHANGED <<agent, reply>>
 
 \* handle_info for a Pinventory.LiveEdits notice. Every committed save or
 \* delete of the item broadcasts one, and the page then refetches the item.
@@ -229,7 +239,7 @@ Notice(p) ==
     IN /\ pg.state = "editing"
        /\ page' = [page EXCEPT ![p] = IF ~itemExists THEN ClosedPage ELSE Reconcile(pg)]
        /\ bad' = [bad EXCEPT !.draftDropped = @ \/ DropsDraft(pg)]
-       /\ UNCHANGED <<itemExists, stock, locExists, agent, writes>>
+       /\ UNCHANGED <<itemExists, stock, locExists, agent, reply, writes>>
 
 \* handle_event("keep_my_edits") for stock: the stock section of the item the
 \* last reconcile fetched (socket.assigns.latest) becomes the baseline, and
@@ -238,7 +248,7 @@ KeepMyEdits(p) ==
     /\ page[p].state = "editing" /\ page[p].stale
     /\ page' = [page EXCEPT ![p] = [@ EXCEPT !.stale = FALSE,
                    !.baseStock = page[p].staleStock]]
-    /\ UNCHANGED <<itemExists, stock, locExists, agent, writes, bad>>
+    /\ UNCHANGED <<itemExists, stock, locExists, agent, reply, writes, bad>>
 
 \* handle_event("load_latest") for stock: load_section/3 takes the latest
 \* stock as baseline and draft. Name and notes edits stay.
@@ -246,7 +256,7 @@ LoadLatest(p) ==
     /\ page[p].state = "editing" /\ page[p].stale
     /\ page' = [page EXCEPT ![p] = [@ EXCEPT !.stale = FALSE,
                    !.baseStock = page[p].staleStock, !.draft = page[p].staleStock]]
-    /\ UNCHANGED <<itemExists, stock, locExists, agent, writes, bad>>
+    /\ UNCHANGED <<itemExists, stock, locExists, agent, reply, writes, bad>>
 
 -----------------------------------------------------------------------------
 (* MCP agent: Items.change_stock/4 and Items.move_stock/5 via write_stock/4 *)
@@ -288,14 +298,15 @@ MoveCounts(snap, f, t, q) ==
 
 Snap == IF AgentReadsInTx THEN [snap |-> stock] ELSE agent
 
-AgentReady == IF AgentReadsInTx THEN agent.phase = "idle" ELSE agent.phase = "read"
+AgentReady == /\ reply = NoLoc
+              /\ IF AgentReadsInTx THEN agent.phase = "idle" ELSE agent.phase = "read"
 AgentDone == agent' = [phase |-> "idle", snap |-> Zero]
 
 \* Only reachable when ~AgentReadsInTx: the read is its own transaction.
 AgentRead ==
     /\ ~AgentReadsInTx /\ agent.phase = "idle" /\ itemExists
     /\ agent' = [phase |-> "read", snap |-> stock]
-    /\ UNCHANGED <<itemExists, stock, locExists, page, writes, bad>>
+    /\ UNCHANGED <<itemExists, stock, locExists, page, reply, writes, bad>>
 
 ChangeStock(l, op, n) ==
     LET s == Snap
@@ -304,6 +315,7 @@ ChangeStock(l, op, n) ==
        /\ u.ok
        /\ AgentWrite(s.snap, {l}, u.counts, FALSE)
        /\ AgentDone
+       /\ UNCHANGED reply
 
 MoveStock(f, t, q) ==
     LET s == Snap
@@ -312,6 +324,32 @@ MoveStock(f, t, q) ==
        /\ u.ok
        /\ AgentWrite(s.snap, {f, t}, u.counts, TRUE)
        /\ AgentDone
+       /\ UNCHANGED reply
+
+\* A refused count: Items.change_stock/4 or move_stock/5 returns
+\* {:error, {:below_zero, n}} or {:error, {:not_enough, n}} and its
+\* transaction ends. The tool then builds the error reply, naming the
+\* location (the source, for a move), in AgentReply.
+Refused(l) ==
+    /\ itemExists /\ locExists[l]
+    /\ reply' = l
+    /\ AgentDone
+    /\ UNCHANGED <<itemExists, stock, locExists, page, writes, bad>>
+
+ChangeStockRefused(l, n) ==
+    /\ AgentReady /\ ChangeStockChecksBelowZero /\ Snap.snap[l] + n < 0
+    /\ Refused(l)
+
+MoveStockRefused(f, t, q) ==
+    /\ AgentReady /\ MoveStockChecksEnough /\ f # t /\ q > Snap.snap[f]
+    /\ Refused(f)
+
+\* error_message/2 reads the location's name, in a later query.
+AgentReply ==
+    /\ reply # NoLoc
+    /\ bad' = [bad EXCEPT !.agentCrash = @ \/ (~locExists[reply] /\ ~ErrorNameNilSafe)]
+    /\ reply' = NoLoc
+    /\ UNCHANGED <<itemExists, stock, locExists, page, agent, writes>>
 
 -----------------------------------------------------------------------------
 (* Deletes                                                                 *)
@@ -323,7 +361,7 @@ DeleteItem ==
     /\ itemExists' = FALSE
     /\ stock' = Zero
     /\ writes' = writes + 1
-    /\ UNCHANGED <<locExists, page, agent, bad>>
+    /\ UNCHANGED <<locExists, page, agent, reply, bad>>
 
 \* Locations.delete/2: location_has_items?/2 runs in the same transaction.
 DeleteLocation(l) ==
@@ -333,7 +371,7 @@ DeleteLocation(l) ==
     /\ stock' = [stock EXCEPT ![l] = 0]
     /\ bad' = [bad EXCEPT !.stockDiscarded = @ \/ stock[l] > 0]
     /\ writes' = IF stock[l] > 0 THEN writes + 1 ELSE writes
-    /\ UNCHANGED <<itemExists, page, agent>>
+    /\ UNCHANGED <<itemExists, page, agent, reply>>
 
 -----------------------------------------------------------------------------
 Next ==
@@ -346,6 +384,9 @@ Next ==
     \/ \E l \in Locs : \E n \in -(Max + 1)..(Max + 1) : ChangeStock(l, "add", n)
     \/ \E l \in Locs : \E n \in 0..(Max + 1) : ChangeStock(l, "set", n)
     \/ \E f, t \in Locs : \E q \in 1..(Max + 1) : MoveStock(f, t, q)
+    \/ \E l \in Locs : \E n \in -(Max + 1)..-1 : ChangeStockRefused(l, n)
+    \/ \E f, t \in Locs : \E q \in 1..(Max + 1) : MoveStockRefused(f, t, q)
+    \/ AgentReply
     \/ DeleteItem
     \/ \E l \in Locs : DeleteLocation(l)
 
@@ -370,6 +411,11 @@ TypeOK ==
                            baseStock : [Locs -> Int], draft : [Locs -> Int],
                            fields : BOOLEAN, stale : BOOLEAN,
                            staleStock : [Locs -> Int]]]
+    /\ reply \in Locs \cup {NoLoc}
+
+\* An MCP stock call that is refused still answers with its error, and
+\* never raises because a location went away.
+AgentCallsNeverCrash == ~bad.agentCrash
 
 \* No save overwrites stock other than the stock its writer started from.
 NoLostUpdate == ~bad.lostUpdate
