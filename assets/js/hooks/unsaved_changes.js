@@ -63,6 +63,14 @@ const UnsavedChanges = {
       this.dirty = !!dirty
       this.allowNext = false
     })
+
+    this.handleEvent("confirm-leave", ({to}) => {
+      if (!window.confirm(MESSAGE)) return
+
+      this.allowNext = true
+      this.dirty = false
+      this.js().navigate(to)
+    })
   },
 
   updated() {

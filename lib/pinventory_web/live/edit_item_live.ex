@@ -742,13 +742,16 @@ defmodule PinventoryWeb.EditItemLive do
     end
   end
 
+  # Picking a suggestion drops the typed name, so only other edits need a warning.
   def handle_event("select_suggestion", %{"id" => id}, socket) do
-    {:noreply,
-     socket
-     |> cancel_hide_suggestions()
-     |> clear_suggestions()
-     |> assign_dirty(false)
-     |> push_navigate(to: ~p"/item/#{id}")}
+    socket = clear_suggestions(socket)
+    to = ~p"/item/#{id}"
+
+    if section_dirty?(socket.assigns, :stock) or section_dirty?(socket.assigns, :notes) do
+      {:noreply, push_event(socket, "confirm-leave", %{to: to})}
+    else
+      {:noreply, socket |> assign_dirty(false) |> push_navigate(to: to)}
+    end
   end
 
   def handle_event("open_delete", _params, socket) do
