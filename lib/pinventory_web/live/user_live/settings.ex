@@ -5,6 +5,7 @@ defmodule PinventoryWeb.UserLive.Settings do
   alias Pinventory.Accounts.ApiToken
   alias Pinventory.Accounts.Passkey.Ceremonies
   alias Pinventory.Audit
+  alias Pinventory.LiveEdits
   alias PinventoryWeb.Passkey.Wire
   alias PinventoryWeb.UserAuth
 
@@ -614,6 +615,7 @@ defmodule PinventoryWeb.UserLive.Settings do
   end
 
   def mount(_params, session, socket) do
+    if connected?(socket), do: LiveEdits.subscribe(:invites)
     user = socket.assigns.current_scope.user
     socket = assign(socket, :session_token, session["user_token"])
     email_changeset = Accounts.change_user_email(user, %{}, validate_unique: false)
@@ -629,6 +631,7 @@ defmodule PinventoryWeb.UserLive.Settings do
      |> assign(:latest_url, nil)
      |> assign(:latest_email, nil)
      |> assign(:latest_invite_id, nil)
+     |> assign(:invite_expiry_ref, nil)
      |> assign(:activity_edits, [])
      |> assign(:passkeys, [])
      |> assign(:passkey_supported?, true)
@@ -688,10 +691,13 @@ defmodule PinventoryWeb.UserLive.Settings do
   end
 
   defp load_tab(socket, :users) do
+    invites = Accounts.list_pending_invites()
+
     socket
     |> assign(:page_title, "Users")
-    |> stream(:invites, Accounts.list_pending_invites(), reset: true)
+    |> stream(:invites, invites, reset: true)
     |> stream(:users, Accounts.list_users(), reset: true)
+    |> schedule_invite_expiry(invites)
   end
 
   defp load_tab(socket, :activity) do
@@ -699,6 +705,22 @@ defmodule PinventoryWeb.UserLive.Settings do
     |> assign(:page_title, "Activity")
     |> assign(:activity_edits, Audit.list_recent_edits(limit: 50))
   end
+
+  defp schedule_invite_expiry(socket, []), do: assign(socket, :invite_expiry_ref, nil)
+
+  defp schedule_invite_expiry(socket, invites) do
+    next = invites |> Enum.map(& &1.expires_at) |> Enum.min(DateTime)
+    ref = make_ref()
+    delay = max(DateTime.diff(next, DateTime.utc_now(), :millisecond), 0)
+    Process.send_after(self(), {:invite_expired, ref}, delay)
+    assign(socket, :invite_expiry_ref, ref)
+  end
+
+  defp reload_users_tab(%{assigns: %{live_action: :users}} = socket) do
+    if sudo?(socket), do: load_tab(socket, :users), else: socket
+  end
+
+  defp reload_users_tab(socket), do: socket
 
   defp generate_invite(socket, email) do
     case Accounts.create_invite(email, socket.assigns.current_scope) do
@@ -740,7 +762,7 @@ defmodule PinventoryWeb.UserLive.Settings do
         {:noreply, socket}
 
       {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Could not revoke invite.")}
+        {:noreply, socket |> load_tab(:users) |> put_flash(:error, "Could not revoke invite.")}
     end
   end
 
@@ -1091,6 +1113,17 @@ defmodule PinventoryWeb.UserLive.Settings do
   # Sudo is re-checked against the database, not the user loaded at mount:
   # if this session was deleted (password change, passkey removal, log out)
   # and the disconnect broadcast has not landed, gated events still fail.
+  @impl true
+  def handle_info({LiveEdits, :invites, _event}, socket) do
+    {:noreply, reload_users_tab(socket)}
+  end
+
+  def handle_info({:invite_expired, ref}, %{assigns: %{invite_expiry_ref: ref}} = socket) do
+    {:noreply, reload_users_tab(socket)}
+  end
+
+  def handle_info({:invite_expired, _ref}, socket), do: {:noreply, socket}
+
   defp sudo?(socket) do
     with token when is_binary(token) <- socket.assigns[:session_token],
          {%{id: id} = user, _} <- Accounts.get_user_by_session_token(token),

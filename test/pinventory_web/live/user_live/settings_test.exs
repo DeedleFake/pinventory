@@ -187,6 +187,8 @@ defmodule PinventoryWeb.UserLive.SettingsTest do
 
   describe "update email form" do
     setup %{conn: conn} do
+      Application.put_env(:swoosh, :shared_test_process, self())
+      on_exit(fn -> Application.delete_env(:swoosh, :shared_test_process) end)
       user = user_fixture()
       %{conn: log_in_user(conn, user), user: user}
     end
@@ -205,6 +207,7 @@ defmodule PinventoryWeb.UserLive.SettingsTest do
 
       assert result =~ "A link to confirm your email"
       assert Accounts.get_user_by_email(user.email)
+      assert_received {:email, %{subject: "Update email instructions"}}
     end
 
     test "renders errors with invalid data (phx-change)", %{conn: conn} do
