@@ -23,6 +23,9 @@ config :pinventory, PinventoryWeb.Endpoint,
   secret_key_base: "fzjdaPx3NfaFk44aeNW6t+sUVUuo+4sT7V1R6yPYvqQnH6Y2+/8Lpr6EZ2t+/nw8",
   server: false
 
+# Tests start Accounts.TokenSweeper themselves, inside the SQL sandbox.
+config :pinventory, :sweep_tokens, false
+
 # In test we don't send emails
 config :pinventory, Pinventory.Mailer, adapter: Swoosh.Adapters.Test
 

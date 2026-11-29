@@ -153,6 +153,20 @@ defmodule Pinventory.Accounts.UserToken do
   defp passkey_login_hash(token, binding),
     do: :crypto.hash(@hash_algorithm, [token, :crypto.hash(@hash_algorithm, binding)])
 
+  @doc """
+  Returns a query for every row past its context's validity: the rows the
+  verify queries above already ignore.
+  """
+  def expired_query do
+    from t in UserToken,
+      where:
+        (t.context == "session" and t.inserted_at <= ago(@session_validity_in_days, "day")) or
+          (like(t.context, "change:%") and
+             t.inserted_at <= ago(@change_email_validity_in_days, "day")) or
+          (t.context == "passkey_login" and
+             t.inserted_at <= ago(@passkey_login_validity_in_seconds, "second"))
+  end
+
   defp by_token_and_context_query(token, context) do
     from UserToken, where: [token: ^token, context: ^context]
   end
