@@ -80,7 +80,7 @@ The script prints `code facts` first. Each is a model constant read from the cod
 
 | Constant | TRUE when the code has |
 |---|---|
-| `StartIgnoredWhilePending` | the start handler doing nothing while `@passkey_ceremony` is set. FALSE today: a second start replaces the pending ceremony |
+| `StartIgnoredWhilePending` | the start handler doing nothing while `@passkey_ceremony` is set |
 | `ConsumesCeremony` | the response handler setting `@passkey_ceremony` to nil before its `with`, so every attempt uses the ceremony up |
 | `CancelClears` | `passkey_cancel` setting `@passkey_ceremony` to nil |
 | `ReauthBindsUser` | `passkey_start` passing `[user: current_scope.user]` when `reauth?`, and `finish_passkey_authentication/2` checking `is_nil(bound_user_id) or cred.user_id == bound_user_id` |
@@ -166,8 +166,7 @@ Ghost variables exist only for checking: `accepted` is the challenges already ac
 
 Each finding is in `KNOWN_FINDINGS` in the script, as `run:rule`.
 
-- `login:CompletedPromptWorks`, `reauth:CompletedPromptWorks`, `register:CompletedPromptWorks`. The user double-clicks the passkey button. Both `passkey_start` events reach the LiveView before the reply that disables the button. The second start replaces `@passkey_ceremony` with a new challenge. The browser opens the first prompt and rejects the second request, so the hook sends `passkey_cancel`, which clears the ceremony. The user completes the first prompt, and `passkey_assertion` finds no ceremony: "Passkey sign-in failed". Without the browser's rejection, the first prompt's assertion fails against the second challenge. Fails closed, so no security impact, but the user must press the button again. Since dd8083e (#14), on both pages. A scratch LiveView test confirmed the server side. That a fast double click sends two events is inferred from the `disabled` attribute being the only guard.
-
+- `login:CompletedPromptWorks`, `reauth:CompletedPromptWorks`, `register:CompletedPromptWorks`, now only after a reconnect. The start handlers ignore a second start while a ceremony is pending, which fixes the double click. But the user presses the passkey button, the prompt opens, and LiveView reconnects: the new process has no ceremony and renders the button enabled. The user clicks it again while the first prompt is still open. The new process takes that start and pushes a second challenge. The browser rejects the second request because the first is pending, or the user dismisses the first prompt, and the hook sends `passkey_cancel`. That cancel reaches the server after the second start, so it clears the second ceremony. The user completes the second prompt, and the response finds no ceremony: "Passkey sign-in failed". This fails closed. Keeping the ceremony across a reconnect (`ReconnectKeepsCeremony`) fixes it in the model.
 - `login:PromptSurvivesReconnect`, `reauth:PromptSurvivesReconnect`, `register:PromptSurvivesReconnect`. The user presses the passkey button and the prompt opens. The socket drops and LiveView reconnects: the new process's `mount/3` starts with `@passkey_ceremony` nil. The user completes the prompt, the hook sends `passkey_assertion` (or `passkey_attestation`) to the new process, and it finds no ceremony: "Passkey sign-in failed". The user must press the button again.
 - `register:ButtonNeverStuck`. The user presses "Add passkey" and opens another Settings tab before the reply arrives. The Passkeys section is not rendered there, so its hook is destroyed, and the `passkey:register` push arrives with no listener. `load_tab/2` does not clear `@passkey_ceremony`. Back on the Passkeys tab the button renders `disabled={@passkey_ceremony != nil}` and stays disabled until reload.
 - `sudo:MutationsOnlyInSudo`. The user opens Settings in sudo mode and leaves the tab open. Twenty minutes later `sudo?/1` is false, but `handle_event("generate")` and `handle_event("revoke")` never call it, so the stale tab still creates and revokes invites. Every other handler in the list checks.
@@ -176,7 +175,7 @@ Each finding is in `KNOWN_FINDINGS` in the script, as `run:rule`.
 
 ## Coverage
 
-Sync commit: `f2154b6fd6e95309198b2a5aa338521208772306`
+Sync commit: `22c1535b245408d6e3e35c66496635db29d39e02`
 
 Move the sync commit forward only after you confirm, at the new commit, that the model and the code facts still describe the code below. The script lists covered files changed since the sync commit.
 
