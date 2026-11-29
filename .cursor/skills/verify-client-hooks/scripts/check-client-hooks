@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Model-checks .cursor/skills/verify-client-hooks/model/ClientHooks.tla with
+# TLC, once per browser-side machine: "pan", "draft", "gap", "rail", "hover",
+# "scroll", "copy", "theme", "sw". The model's constants are read from the
+# code, so adding a guard in the code turns its constant TRUE and the check
+# shows what that fixes.
+set -euo pipefail
+
+die() { echo "error: $*" >&2; exit 2; }
+
+# Same tla2tools release and cache as verify-save-conflicts.
+TLA_VERSION=1.7.4
+TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+
+# Rules the current code is known to break, as RUN:RULE. The check expects
+# each one to fail. Remove an entry once the code is fixed and the check
+# passes it.
+KNOWN_FINDINGS=(
+  pan:PanOnlyWhileSpaceDown draft:NoSilentDraftLoss gap:NoSilentDraftLoss
+  rail:RailMatchesServer hover:HighlightMatchesHover copy:NothingRunsAfterDestroy
+)
+RUNS=(pan draft gap rail hover scroll copy theme sw)
+RULES_pan=(PanOnlyWhileSpaceDown)
+RULES_draft=(NoSilentDraftLoss)
+RULES_gap=(NoSilentDraftLoss)
+RULES_rail=(RailMatchesServer)
+RULES_hover=(HighlightMatchesHover)
+RULES_scroll=(NoListenerOutlivesHook)
+RULES_copy=(NothingRunsAfterDestroy)
+RULES_theme=(TabsAgreeWhenIdle)
+RULES_sw=(NavigationAlwaysFresh OldCachesGone)
+
+ONLY=
+if [[ ${1:-} == --only ]]; then
+  ONLY=${2:?usage: check-client-hooks [--only RUN:RULE]}
+  [[ $ONLY == *:* ]] || die "--only takes RUN:RULE, with RUN one of ${RUNS[*]}"
+fi
+
+ROOT=$(git rev-parse --show-toplevel)
+SKILL_DIR="$ROOT/.cursor/skills/verify-client-hooks"
+OUT="$ROOT/tmp/verify-client-hooks"
+WORKERS=${TLC_WORKERS:-auto}
+
+command -v java >/dev/null || die "java not found. Install a JDK 11 or newer (for example: mise use java@temurin-21)."
+command -v perl >/dev/null || die "perl not found."
+
+JAR=${TLA2TOOLS_JAR:-"${XDG_CACHE_HOME:-$HOME/.cache}/pinventory/tla2tools-$TLA_VERSION.jar"}
+if [[ ! -f "$JAR" ]]; then
+  mkdir -p "$(dirname "$JAR")"
+  echo "downloading tla2tools.jar $TLA_VERSION to $JAR"
+  curl -fsSL -o "$JAR.part" "https://github.com/tlaplus/tlaplus/releases/download/v$TLA_VERSION/tla2tools.jar"
+  mv "$JAR.part" "$JAR"
+fi
+if command -v sha256sum >/dev/null; then sum=$(sha256sum "$JAR" | cut -d' ' -f1); else sum=$(shasum -a 256 "$JAR" | cut -d' ' -f1); fi
+[[ "$sum" == "$TLA_SHA256" ]] || die "$JAR has sha256 $sum, expected $TLA_SHA256. Delete it and rerun."
+
+# anchor FILE REGEX: TRUE when REGEX (Perl, /s) matches FILE.
+anchor() { perl -0777 -ne "exit(/$2/s ? 0 : 1)" "$ROOT/$1" && echo TRUE || echo FALSE; }
+either() { [[ $1 == TRUE || $2 == TRUE ]] && echo TRUE || echo FALSE; }
+
+# Code facts. A FALSE means the guard is missing, or the code moved and the
+# regex needs updating. SKILL.md says how to tell.
+CANVAS=assets/js/hooks/floor_plan_canvas.js
+RAIL=assets/js/hooks/floor_rail_sort.js
+HOVER=assets/js/hooks/placement_list_hover.js
+FLOOR_LIVE=lib/pinventory_web/live/floor_plan_live.ex
+CONVENTION=lib/pinventory_web/live/naming_convention_live.ex
+SETTINGS=lib/pinventory_web/live/user_live/settings.ex
+ROOT_LAYOUT=lib/pinventory_web/components/layouts/root.html.heex
+SW=priv/static/sw.js
+declare -A F
+# pan: only keyup clears spaceHeld; nothing listens for the window losing focus.
+F[BlurClearsSpace]=$(anchor $CANVAS 'addEventListener\("(?:blur|visibilitychange)"')
+# draft: syncFromEl clears the drafts when data-existing-points changes.
+F[DraftDropNotified]=$(anchor $CANVAS 'existingChanged\)\s*\{(?:(?!\n    \}).)*?(?:pushEvent|flash|notice|alert)')
+# gap: a refused wall_gapped returns the socket unchanged.
+F[GapErrorShown]=$(anchor $FLOOR_LIVE '"wall_gapped",(?:(?!\n  def ).)*?\{:error, _\} ->\s*\{:noreply, (?:socket\s*\|>\s*)?put_flash')
+# rail: keyed rows, so morphdom moves them to the server's order.
+F[PatchReordersRail]=$(anchor $FLOOR_LIVE 'id=\{"floor-rail-item-#\{floor\.id\}"\}')
+# rail: the hook has no updated(), so originalOrder stays as at pointerdown.
+F[DragFollowsPatch]=$(anchor $RAIL '\n  updated\(\)\s*\{')
+# hover: updated() only drops hoveredId when its group is gone.
+F[UpdateReapplies]=$(anchor $HOVER 'updated\(\)\s*\{(?:(?!\n  \},).)*?set(?:List|Canvas)Hover\(')
+# scroll: the panes are children of the hook element, or destroyed() removes
+# the listeners.
+F[ListenersInsideHook]=$(either \
+  "$(anchor $CONVENTION 'phx-hook="\.ScrollSync"(?:(?!phx-hook=|<\/script>).)*?id="convention-text"(?:(?!phx-hook=|<\/script>).)*?id="convention-preview"')" \
+  "$(anchor $CONVENTION 'name="\.ScrollSync"(?:(?!<\/script>).)*?destroyed\(\)\s*\{(?:(?!\n          \},).)*?removeEventListener\("scroll"')")
+# copy: copy() awaits the clipboard and then calls show() unconditionally.
+F[CopyChecksDestroyed]=$(anchor $SETTINGS 'async copy\(value\)\s*\{(?:(?!\n          \},).)*?(?:this\.destroyed|isConnected)')
+# theme: other tabs follow through the storage event.
+F[StorageListener]=$(anchor $ROOT_LAYOUT 'addEventListener\("storage",[^\n]*phx:theme[^\n]*setTheme')
+# sw: navigations try the network and fall back to /offline.html.
+F[NavigateNetworkFirst]=$(anchor $SW 'request\.mode === "navigate"\)\s*\{(?:(?!\n  \}).)*?respondWith\(fetch\(request\)\.catch')
+F[ActivateDeletesOld]=$(anchor $SW 'addEventListener\("activate"(?:(?!\n\}\)).)*?name !== CACHE\)\.map\(name => caches\.delete')
+FACTS=(BlurClearsSpace DraftDropNotified GapErrorShown PatchReordersRail DragFollowsPatch
+  UpdateReapplies ListenersInsideHook CopyChecksDestroyed StorageListener
+  NavigateNetworkFirst ActivateDeletesOld)
+
+echo "code facts (model constants):"
+for k in "${FACTS[@]}"; do echo "  $k=${F[$k]}"; done
+
+rm -rf "$OUT" && mkdir -p "$OUT"
+cp "$SKILL_DIR"/model/*.tla "$OUT/"
+
+write_cfg() {
+  local r=$1 name=$2; shift 2
+  {
+    echo "SPECIFICATION Spec"
+    echo "CONSTANTS"
+    echo "  Region = \"$r\""
+    for k in "${FACTS[@]}"; do echo "  $k = ${F[$k]}"; done
+    echo "CHECK_DEADLOCK FALSE"
+    echo "INVARIANT TypeOK $*"
+  } >"$OUT/$name.cfg"
+}
+
+# run RUN NAME RULES...: prints the violated rule, "none", or "tool-error".
+run() {
+  local r=$1 name=$2; shift 2
+  write_cfg "$r" "$name" "$@"
+  (cd "$OUT" && java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -config "$name.cfg" \
+    -workers "$WORKERS" -metadir "$OUT/meta-$name" -nowarning ClientHooks.tla) >"$OUT/$name.out" 2>&1 || true
+  if grep -q '^Model checking completed. No error has been found.' "$OUT/$name.out"; then echo none
+  elif v=$(grep -oE '^Error: Invariant [A-Za-z]+ is violated' "$OUT/$name.out" | awk '{print $3}'); [[ -n $v ]]; then echo "$v"
+  else echo tool-error; fi
+}
+
+is_known() { local x; for x in "${KNOWN_FINDINGS[@]}"; do [[ $x == "$1" ]] && return 0; done; return 1; }
+
+if [[ -n $ONLY ]]; then RUNS=("${ONLY%%:*}"); KNOWN_FINDINGS=(); fi
+
+status=0
+start=$SECONDS
+for r in "${RUNS[@]}"; do
+  expected=()
+  rules_var="RULES_$r[@]"
+  for p in "${!rules_var}"; do is_known "$r:$p" || expected+=("$p"); done
+  [[ -n $ONLY ]] && expected=("${ONLY#*:}")
+  result=$(run "$r" "$r" "${expected[@]}")
+  case $result in
+    none) echo "PASS  $r: ${expected[*]:-TypeOK only, every rule here is a known finding}" ;;
+    tool-error) echo "TOOL ERROR, see $OUT/$r.out"; status=2 ;;
+    *) echo "FAIL  $r:$result (counterexample: $OUT/$r.out)"; [[ $status == 0 ]] && status=1 ;;
+  esac
+done
+
+for f in "${KNOWN_FINDINGS[@]}"; do
+  r=${f%%:*} p=${f#*:} name=${f/:/-}
+  got=$(run "$r" "$name" "$p")
+  case $got in
+    "$p") echo "KNOWN FINDING still present: $f (counterexample: $OUT/$name.out)" ;;
+    none) echo "FIXED? $f now passes. Confirm the fix with a test, then remove it from KNOWN_FINDINGS and the findings in SKILL.md."; status=1 ;;
+    tool-error) echo "TOOL ERROR, see $OUT/$name.out"; status=2 ;;
+    *) echo "FAIL  $r:$got while checking $f (counterexample: $OUT/$name.out)"; [[ $status == 0 ]] && status=1 ;;
+  esac
+done
+echo "model checked in $((SECONDS - start))s"
+
+# Coverage drift: covered code changed since the sync commit in SKILL.md.
+sync=$(sed -n 's/^Sync commit: `\([0-9a-f]*\)`.*/\1/p' "$SKILL_DIR/SKILL.md")
+covered=$(sed -n 's/^- `\([^`]*\)`:.*/\1/p' "$SKILL_DIR/SKILL.md" | sort -u)
+if [[ -n $sync ]] && git -C "$ROOT" cat-file -e "$sync^{commit}" 2>/dev/null; then
+  # shellcheck disable=SC2086
+  drift=$(cd "$ROOT" && git diff --name-only "$sync" -- $covered)
+  if [[ -n $drift ]]; then
+    echo "covered code changed since sync commit $sync, so recheck the model against it:"
+    echo "$drift" | sed 's/^/  /'
+  fi
+else
+  echo "warning: sync commit '$sync' from SKILL.md is not in this clone; cannot check coverage drift."
+fi
+
+exit $status
