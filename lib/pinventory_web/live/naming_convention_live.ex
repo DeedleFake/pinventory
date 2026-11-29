@@ -526,7 +526,13 @@ defmodule PinventoryWeb.NamingConventionLive do
         |> assign(:versions, NamingConvention.versions())
 
       true ->
-        show_version(socket, newest)
+        socket
+        |> show_version(newest)
+        |> push_event("reload-field", %{
+          id: "convention-text",
+          from: socket.assigns.text,
+          to: newest.text
+        })
     end
   end
 

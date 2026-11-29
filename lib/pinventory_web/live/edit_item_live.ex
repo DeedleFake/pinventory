@@ -967,7 +967,9 @@ defmodule PinventoryWeb.EditItemLive do
       |> Enum.split_with(&section_dirty?(socket.assigns, &1))
 
     reloads
-    |> Enum.reduce(socket, &load_section(&2, latest, &1))
+    |> Enum.reduce(socket, fn section, acc ->
+      acc |> load_section(latest, section) |> reload_field(section, acc.assigns)
+    end)
     |> assign(:latest, latest)
     |> assign(:conflicts, conflicts)
     |> assign(:item_edits, Audit.list_edits_for_item(latest.id))
@@ -1000,6 +1002,26 @@ defmodule PinventoryWeb.EditItemLive do
         |> assign(:invalid_quantities, %{})
     end
   end
+
+  # LiveView leaves a focused field's text alone, so the browser swaps in the
+  # reloaded value itself when the field still shows the old one.
+  defp reload_field(socket, :name, before) do
+    push_event(socket, "reload-field", %{
+      id: "item_name",
+      from: current_name(before.form),
+      to: current_name(socket.assigns.form)
+    })
+  end
+
+  defp reload_field(socket, :notes, before) do
+    push_event(socket, "reload-field", %{
+      id: "item_notes",
+      from: current_notes(before) || "",
+      to: current_notes(socket.assigns) || ""
+    })
+  end
+
+  defp reload_field(socket, :stock, _before), do: socket
 
   # Who saved a section last, and that save's Activity heading.
   defp stale_by(edits, section) do

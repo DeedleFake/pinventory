@@ -458,7 +458,13 @@ defmodule PinventoryWeb.LocationLive do
         |> assign(:location_edits, edits)
 
       not socket.assigns.name_dirty? ->
-        show_location(socket, latest)
+        socket
+        |> show_location(latest)
+        |> push_event("reload-field", %{
+          id: "location_name",
+          from: current_name(socket.assigns.form),
+          to: latest.name
+        })
 
       true ->
         socket

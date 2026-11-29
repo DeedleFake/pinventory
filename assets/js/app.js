@@ -29,6 +29,7 @@ import UnsavedChanges from "./hooks/unsaved_changes"
 import FloorPlanCanvas from "./hooks/floor_plan_canvas"
 import FloorRailSort from "./hooks/floor_rail_sort"
 import PlacementListHover, {PlacementCanvasHover} from "./hooks/placement_list_hover"
+import reloadField from "./reload_field"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
@@ -41,6 +42,8 @@ const liveSocket = new LiveSocket("/live", Socket, {
 topbar.config({barColors: {0: "#29d"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
+
+window.addEventListener("phx:reload-field", ({detail}) => reloadField(document, detail))
 
 // connect if there are any LiveViews on the page
 liveSocket.connect()
