@@ -178,6 +178,27 @@ defmodule PinventoryWeb.NamingConventionLiveTest do
     assert %{number: 2, text: "My version"} = NamingConvention.current()
   end
 
+  test "the warning clears when the saved text goes back, and Save writes on top", %{
+    conn: conn
+  } do
+    sam = user_scope_fixture(user_fixture(%{email: "sam@example.com"}))
+    seeded = NamingConvention.current().text
+    {:ok, view, _html} = live(conn, ~p"/items/naming-convention")
+
+    view |> form("#convention-form", convention: %{text: "My version"}) |> render_change()
+    {:ok, _} = NamingConvention.save(sam, 0, "Sam's version")
+    assert has_element?(view, "#convention-stale")
+
+    {:ok, _} = NamingConvention.save(sam, 1, seeded)
+
+    refute has_element?(view, "#convention-stale")
+    refute has_element?(view, "#convention-save[disabled]")
+
+    view |> form("#convention-form") |> render_submit()
+
+    assert %{number: 3, text: "My version"} = NamingConvention.current()
+  end
+
   test "load their version drops the user's edits", %{conn: conn} do
     sam = user_scope_fixture(user_fixture(%{email: "sam@example.com"}))
     {:ok, view, _html} = live(conn, ~p"/items/naming-convention")
