@@ -630,7 +630,12 @@ defmodule PinventoryWeb.EditItemLive do
      |> assign(:delete_total, 0)
      |> assign(:delete_location_count, 0)
      |> assign(:naming_convention, NamingConvention.current().text)
-     |> tap(fn socket -> if connected?(socket), do: LiveEdits.subscribe(:naming_convention) end)}
+     |> tap(fn socket ->
+       if connected?(socket) do
+         LiveEdits.subscribe(:naming_convention)
+         Locations.subscribe()
+       end
+     end)}
   end
 
   @impl true
@@ -917,7 +922,10 @@ defmodule PinventoryWeb.EditItemLive do
          |> reconcile(Items.get_item(socket.assigns.item.id))}
 
       {:error, %Ecto.Changeset{data: %Items.ItemLocation{}} = changeset} ->
-        {:noreply, put_flash(socket, :error, stock_save_error_message(changeset))}
+        {:noreply,
+         socket
+         |> reload_locations(Locations.list())
+         |> put_flash(:error, stock_save_error_message(changeset))}
 
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not save item stock")}
@@ -944,6 +952,10 @@ defmodule PinventoryWeb.EditItemLive do
 
   def handle_info({LiveEdits, {:item, _id}, :deleted}, socket) do
     {:noreply, reconcile(socket, nil)}
+  end
+
+  def handle_info({:locations_changed, _by}, socket) do
+    {:noreply, reload_locations(socket, Locations.list())}
   end
 
   def handle_info({LiveEdits, :naming_convention, :saved}, socket) do
@@ -1067,6 +1079,35 @@ defmodule PinventoryWeb.EditItemLive do
         |> show_item(item)
         |> close_delete_modal()
     end
+  end
+
+  defp reload_locations(socket, locations) do
+    ids = MapSet.new(locations, & &1.id)
+
+    dropped =
+      for location <- socket.assigns.locations,
+          not MapSet.member?(ids, location.id),
+          Map.get(socket.assigns.location_dirty, location.id, false) or
+            Map.has_key?(socket.assigns.invalid_quantities, location.id),
+          do: location.name
+
+    socket
+    |> assign(:locations, locations)
+    |> update(:quantities, &DraftStock.from_locations(locations, &1))
+    |> update(:baseline_quantities, &DraftStock.from_locations(locations, &1))
+    |> update(:invalid_quantities, &Map.filter(&1, fn {id, _} -> MapSet.member?(ids, id) end))
+    |> sync_dirty()
+    |> put_dropped_flash(dropped)
+  end
+
+  defp put_dropped_flash(socket, []), do: socket
+
+  defp put_dropped_flash(socket, names) do
+    put_flash(
+      socket,
+      :error,
+      "#{Enum.join(names, ", ")} was deleted, so the quantity you typed there was dropped."
+    )
   end
 
   defp show_item(socket, %Item{} = item) do
