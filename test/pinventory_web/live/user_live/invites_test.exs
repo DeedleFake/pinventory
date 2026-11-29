@@ -136,6 +136,55 @@ defmodule PinventoryWeb.UserLive.InvitesTest do
     assert has_element?(view, "#settings-account")
   end
 
+  describe "invites changed elsewhere" do
+    test "a new invite shows up, and used or revoked ones leave", %{conn: conn} do
+      {used, token} = invite_fixture()
+      {revoked, _token} = invite_fixture()
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+
+      {new, _token} = invite_fixture()
+
+      {:ok, user} =
+        Accounts.register_user_with_invite(
+          token,
+          valid_user_password_attributes(%{email: used.email})
+        )
+
+      {:ok, _} = Accounts.revoke_invite(revoked.id)
+
+      assert has_element?(view, "#invites-#{new.id}")
+      refute has_element?(view, "#invites-#{used.id}")
+      refute has_element?(view, "#invites-#{revoked.id}")
+      assert has_element?(view, "#users-#{user.id}")
+    end
+
+    test "an invite leaves the list when it expires", %{conn: conn} do
+      {invite, _token} = invite_fixture()
+      soon = DateTime.add(DateTime.utc_now(:second), 1)
+      Pinventory.Repo.update!(Ecto.Changeset.change(invite, expires_at: soon))
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+      assert has_element?(view, "#invites-#{invite.id}")
+
+      Process.sleep(DateTime.diff(soon, DateTime.utc_now(), :millisecond) + 100)
+
+      refute has_element?(view, "#invites-#{invite.id}")
+    end
+
+    test "revoking an invite used without notice reloads the list", %{conn: conn} do
+      {invite, _token} = invite_fixture()
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+
+      Pinventory.Repo.update!(
+        Ecto.Changeset.change(invite, revoked_at: DateTime.utc_now(:second))
+      )
+
+      view |> element("#revoke-invite-#{invite.id}") |> render_click()
+
+      assert render(view) =~ "Could not revoke invite."
+      refute has_element?(view, "#invites-#{invite.id}")
+    end
+  end
+
   describe "after sudo mode ends on an open page" do
     setup %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/user/settings/users")
