@@ -26,7 +26,7 @@ CONSTANTS
     PatchReordersRail,    \* rail: rail rows have stable ids, so a patch reorders them
     DragFollowsPatch,     \* rail: a patch mid-drag updates the order a drag compares
                           \* against and restores (originalOrder)
-    UpdateReapplies,      \* hover: updated() puts the hover class back
+    PatchKeepsHover,      \* hover: a patch keeps the hover classes
     ListenersInsideHook,  \* scroll: the observed panes are inside the hook element
     CopyChecksDestroyed,  \* copy: copy() does nothing after destroyed()
     StorageListener,      \* theme: a storage listener applies other tabs' changes
@@ -121,7 +121,7 @@ HoverNext ==
     \/ a /\ a' = FALSE /\ b' = FALSE /\ UNCHANGED <<c, d, bad>>             \* pointerout
     \/ a /\ UNCHANGED <<a, b, c, d, bad>>                                   \* over the same id:
                                                                             \* returns early
-    \/ c < 1 /\ c' = c + 1 /\ b' = (UpdateReapplies /\ a)                   \* a patch rewrites the
+    \/ c < 1 /\ c' = c + 1 /\ b' = (PatchKeepsHover /\ a)                   \* a patch rewrites the
        /\ UNCHANGED <<a, d, bad>>                                           \* group's class attribute
 
 -----------------------------------------------------------------------------
