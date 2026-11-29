@@ -17,6 +17,38 @@ defmodule PinventoryWeb.LocationsLiveTest do
     ]
   end
 
+  test "a floor deleted elsewhere loses its tab and the typed new name stays", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, [first | _]} = FloorPlans.create_floor_plan()
+    {:ok, second} = FloorPlans.add_floor()
+
+    {:ok, view, _html} = live(conn, ~p"/locations/#{second.id}")
+    view |> form("#location-new-form", location: %{name: "Attic"}) |> render_change()
+
+    {:ok, _} = FloorPlans.delete_floor(scope, second)
+    render_hook(view, "select_floor", %{"id" => second.id})
+
+    refute has_element?(view, "#locations-floor-tab-#{second.id}")
+    assert has_element?(view, "#locations-floor-tab-#{first.id}")
+    assert has_element?(view, ~s(#location-new_name[value="Attic"]))
+  end
+
+  test "locations and item counts changed elsewhere show without a reload", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, garage} = Locations.create(scope, %{name: "Garage"})
+    {:ok, view, _html} = live(conn, ~p"/locations")
+
+    {:ok, shed} = Locations.create(scope, %{name: "Shed"})
+    {:ok, _} = Items.create_item(scope, %{name: "Rake"}, %{garage.id => 1})
+
+    assert has_element?(view, "#location-#{shed.id}", "Shed")
+    assert has_element?(view, "#location-#{garage.id}", "1 item")
+  end
+
   test "renders locations ordered by name with item counts", %{conn: conn, scope: scope} do
     {:ok, garage} = Locations.create(scope, %{name: "Garage"})
     {:ok, _alpha} = Locations.create(scope, %{name: "Alpha"})
