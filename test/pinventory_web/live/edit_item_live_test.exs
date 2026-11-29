@@ -325,6 +325,26 @@ defmodule PinventoryWeb.EditItemLiveTest do
     assert_redirect(view, "/item/#{existing.id}")
   end
 
+  test "asks before a suggestion drops stock or notes typed on the new item", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, garage} = Locations.create(scope, %{name: "Garage"})
+    {:ok, existing} = Items.create_item(scope, %{name: "Screwdriver set"})
+
+    {:ok, view, _html} = live(conn, ~p"/item")
+    set_quantity(view, garage.id, 3)
+    view |> element("#item_name") |> render_focus()
+    view |> form("#item-form", item: %{name: "Screw"}) |> render_change()
+
+    view |> element("#item-suggestion-#{existing.id}") |> render_click()
+
+    assert_push_event(view, "confirm-leave", %{to: "/item/" <> id})
+    assert id == existing.id
+    assert has_element?(view, ~s(#item-page[data-dirty="true"]))
+    assert_quantity(view, garage.id, 3)
+  end
+
   test "suggests names by typed letters in order, best match first", %{conn: conn, scope: scope} do
     {:ok, handsaw} = Items.create_item(scope, %{name: "Handsaw"})
     {:ok, saw} = Items.create_item(scope, %{name: "Saw"})

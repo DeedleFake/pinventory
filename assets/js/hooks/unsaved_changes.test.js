@@ -21,13 +21,22 @@ function mountOn(url, {dirty}) {
   globalThis.window = win
   globalThis.document = doc
 
+  const serverEvents = {}
+  const navigations = []
   const hook = Object.create(UnsavedChanges)
   hook.el = {dataset: {dirty: String(dirty)}}
-  hook.handleEvent = () => {}
+  hook.handleEvent = (event, fn) => {
+    serverEvents[event] = fn
+  }
+  hook.js = () => ({navigate: href => navigations.push(href)})
   hook.mounted()
 
   const page = {
     win,
+    navigations,
+    serverPush(event, payload) {
+      serverEvents[event](payload)
+    },
     clickLink(href) {
       const link = {href, target: "", hasAttribute: () => false}
       const event = {
@@ -90,5 +99,17 @@ describe("UnsavedChanges", () => {
     page.patched()
 
     assert.equal(page.closeTab(), false)
+  })
+
+  it("asks before the server's navigation drops other edits", () => {
+    const page = mountOn("https://app.test/item", {dirty: true})
+    page.win.answers.push(false, true)
+
+    page.serverPush("confirm-leave", {to: "/item/2"})
+    assert.deepEqual(page.navigations, [])
+
+    page.serverPush("confirm-leave", {to: "/item/2"})
+    assert.deepEqual(page.navigations, ["/item/2"])
+    assert.equal(page.closeTab(), true)
   })
 })
