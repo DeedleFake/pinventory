@@ -9,12 +9,14 @@ const ClipboardCopy = {
     })
   },
   async copy(value) {
+    let state
     try {
       await navigator.clipboard.writeText(value)
-      this.show("copied")
+      state = "copied"
     } catch {
-      this.show("failed")
+      state = "failed"
     }
+    if (this.el.isConnected) this.show(state)
   },
   show(state) {
     clearTimeout(this.resetTimer)
