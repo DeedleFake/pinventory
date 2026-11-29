@@ -10,8 +10,11 @@
 (*               the session user                                          *)
 (*   "register": UserLive.Settings, adding a passkey in sudo mode          *)
 (*                                                                         *)
-(* The LiveView holds one ceremony (@passkey_ceremony) and handles one     *)
-(* event at a time. Events from the browser and replies from the server    *)
+(* The LiveView marks the ceremony it started (@passkey_challenge, which  *)
+(* disables the button) and handles one event at a time. The ceremony     *)
+(* itself is held either in that assign or, with CeremonyStore, in        *)
+(* Passkey.Ceremonies outside the process. Events from the browser and    *)
+(* replies from the server                                                 *)
 (* travel in order on the socket, but each side can send before the other  *)
 (* side's last message arrives. A challenge is a number; an assertion      *)
 (* passes Wax only for the challenge it was signed for.                    *)
@@ -29,10 +32,10 @@ CONSTANTS
     \* passkey_start / passkey_register does nothing while a ceremony is
     \* pending. FALSE: it replaces the pending ceremony.
     StartIgnoredWhilePending,
-    \* The handler clears @passkey_ceremony before checking the response,
-    \* so every attempt, failed or not, uses the ceremony up.
+    \* The handler removes the ceremony before checking the response, so
+    \* every attempt, failed or not, uses the ceremony up.
     ConsumesCeremony,
-    \* passkey_cancel clears @passkey_ceremony.
+    \* passkey_cancel removes the ceremony and clears the button's mark.
     CancelClears,
     \* A reauth ceremony allows only the session user's passkeys:
     \* begin_passkey_authentication(user: ...) and the bound_user_id check.
@@ -50,18 +53,22 @@ CONSTANTS
     SudoAtStart,
     \* passkey_attestation checks sudo before it stores the passkey.
     SudoAtFinish,
-    \* The ceremony survives a reconnect: the new LiveView process finds the
-    \* challenge the browser's open prompt was made for. FALSE: mount/3
-    \* starts with @passkey_ceremony nil.
-    ReconnectKeepsCeremony,
-    \* register: leaving the Passkeys tab clears @passkey_ceremony.
+    \* Ceremonies are held in Passkey.Ceremonies under the browser's
+    \* binding and challenge, outside the LiveView process, and responses
+    \* and cancels name the challenge they answer. So a reconnect's new
+    \* process finds them, and a cancel removes only its own. FALSE: the
+    \* one ceremony lives in the process's assign, which mount/3 starts nil.
+    CeremonyStore,
+    \* register: a Settings tab change clears @passkey_challenge, so the
+    \* button is enabled again. The ceremony stays held.
     TabSwitchClearsCeremony
 
 Users == {Me, Other}
 None == "none"
 
 VARIABLES
-    slot,      \* @passkey_ceremony: 0 for nil, else its challenge
+    slot,      \* @passkey_challenge: 0 for nil, else its challenge
+    held,      \* CeremonyStore: challenges held in Passkey.Ceremonies
     issued,    \* challenges issued so far
     up,        \* events in flight from browser to LiveView
     down,      \* replies in flight from LiveView to browser
@@ -79,7 +86,7 @@ VARIABLES
     accepted,  \* ghost: challenges whose response was accepted
     bad        \* ghost: which rules a step broke
 
-vars == <<slot, issued, up, down, enabled, prompt, sent, sudo, gone, tokens,
+vars == <<slot, held, issued, up, down, enabled, prompt, sent, sudo, gone, tokens,
           session, stored, hooked, moves, lost, accepted, bad>>
 
 NoBad == [reused |-> FALSE, wrongUser |-> FALSE, tokenReused |-> FALSE,
@@ -87,7 +94,7 @@ NoBad == [reused |-> FALSE, wrongUser |-> FALSE, tokenReused |-> FALSE,
           replayed |-> FALSE, reconnectRefused |-> FALSE]
 
 Init ==
-    /\ slot = 0 /\ issued = 0 /\ up = <<>> /\ down = <<>>
+    /\ slot = 0 /\ held = {} /\ issued = 0 /\ up = <<>> /\ down = <<>>
     /\ enabled = TRUE /\ prompt = 0 /\ sent = {}
     /\ sudo = (Kind = "register")
     /\ gone = FALSE /\ tokens = <<>>
@@ -100,17 +107,20 @@ Allowed(signer) == IF Kind = "reauth" /\ ReauthBindsUser THEN signer = Me ELSE T
 \* Passkeys the user means to succeed with.
 Rightful(signer) == IF Kind = "login" THEN TRUE ELSE signer = Me
 
+\* Challenges a response can still be accepted for.
+Findable(sl, hd) == IF CeremonyStore THEN hd ELSE IF sl = 0 THEN {} ELSE {sl}
+
 Reply(newSlot, push) == down' = Append(down, [disabled |-> newSlot # 0, push |-> push])
 
 -----------------------------------------------------------------------------
 (* Browser                                                                 *)
 
-\* A click on the enabled button. The button is disabled={@passkey_ceremony
+\* A click on the enabled button. The button is disabled={@passkey_challenge
 \* != nil}, but a second click can land before the reply that disables it.
 Click ==
     /\ ~gone /\ enabled /\ hooked /\ Len(up) < MaxMsgs
     /\ up' = Append(up, [t |-> "start"])
-    /\ UNCHANGED <<slot, issued, down, enabled, prompt, sent, sudo, gone, tokens,
+    /\ UNCHANGED <<slot, held, issued, down, enabled, prompt, sent, sudo, gone, tokens,
                    session, stored, accepted, bad, hooked, moves, lost>>
 
 \* The browser applies a reply. passkey.js runs navigator.credentials for a
@@ -123,11 +133,11 @@ Receive ==
        /\ enabled' = ~m.disabled
        /\ IF m.push = 0 \/ ~hooked THEN UNCHANGED <<prompt, up>>
           ELSE IF prompt # 0 THEN
-               /\ Len(up) < MaxMsgs /\ up' = Append(up, [t |-> "cancel"])
+               /\ Len(up) < MaxMsgs /\ up' = Append(up, [t |-> "cancel", c |-> m.push])
                /\ UNCHANGED prompt
           ELSE /\ prompt' = m.push /\ UNCHANGED up
     /\ down' = Tail(down)
-    /\ UNCHANGED <<slot, issued, sent, sudo, gone, tokens, session, stored, accepted, bad, hooked, moves, lost>>
+    /\ UNCHANGED <<slot, held, issued, sent, sudo, gone, tokens, session, stored, accepted, bad, hooked, moves, lost>>
 
 \* The user completes the prompt with a passkey: passkey_assertion, or
 \* passkey_attestation on the register page.
@@ -137,13 +147,13 @@ Complete(signer) ==
     /\ LET r == [t |-> "response", c |-> prompt, signer |-> signer, resend |-> FALSE] IN
        /\ up' = Append(up, r) /\ sent' = sent \cup {r}
     /\ prompt' = 0
-    /\ UNCHANGED <<slot, issued, down, enabled, sudo, gone, tokens, session, stored, accepted, bad, hooked, moves, lost>>
+    /\ UNCHANGED <<slot, held, issued, down, enabled, sudo, gone, tokens, session, stored, accepted, bad, hooked, moves, lost>>
 
 \* The user dismisses the prompt, or it times out: passkey_cancel.
 Dismiss ==
     /\ prompt # 0 /\ ~gone /\ Len(up) < MaxMsgs
-    /\ up' = Append(up, [t |-> "cancel"]) /\ prompt' = 0
-    /\ UNCHANGED <<slot, issued, down, enabled, sent, sudo, gone, tokens, session, stored, accepted, bad, hooked, moves, lost>>
+    /\ up' = Append(up, [t |-> "cancel", c |-> prompt]) /\ prompt' = 0
+    /\ UNCHANGED <<slot, held, issued, down, enabled, sent, sudo, gone, tokens, session, stored, accepted, bad, hooked, moves, lost>>
 
 \* The same response arrives again, for example a client retry. Synced
 \* passkeys report sign count 0, which advance_sign_count/2 accepts every
@@ -151,7 +161,7 @@ Dismiss ==
 Resend ==
     /\ ~gone /\ Len(up) < MaxMsgs /\ sent # {}
     /\ \E r \in sent : up' = Append(up, [r EXCEPT !.resend = TRUE])
-    /\ UNCHANGED <<slot, issued, down, enabled, prompt, sent, sudo, gone, tokens,
+    /\ UNCHANGED <<slot, held, issued, down, enabled, prompt, sent, sudo, gone, tokens,
                    session, stored, accepted, bad, hooked, moves, lost>>
 
 \* The socket drops and LiveView reconnects: a new process runs mount/3,
@@ -159,13 +169,13 @@ Resend ==
 \* prompt stays open, and the hook still sends its result.
 Reconnect ==
     /\ ~gone /\ moves < 1
-    /\ LET keep == IF ReconnectKeepsCeremony THEN slot ELSE 0 IN
-       /\ slot' = keep
-       /\ up' = <<>>
-       /\ down' = <<[disabled |-> keep # 0, push |-> 0]>>
-       /\ lost' = IF prompt # 0 /\ slot = prompt /\ keep # prompt THEN lost \cup {prompt} ELSE lost
+    /\ slot' = 0
+    /\ up' = <<>>
+    /\ down' = <<[disabled |-> FALSE, push |-> 0]>>
+    /\ lost' = IF prompt \in Findable(slot, held) \ Findable(0, held)
+                 THEN lost \cup {prompt} ELSE lost
     /\ moves' = moves + 1
-    /\ UNCHANGED <<issued, enabled, prompt, sent, sudo, gone, tokens, session, stored,
+    /\ UNCHANGED <<held, issued, enabled, prompt, sent, sudo, gone, tokens, session, stored,
                    hooked, accepted, bad>>
 
 \* register: the user opens another Settings tab (a patch), which
@@ -175,21 +185,21 @@ TabAway ==
     /\ Kind = "register" /\ ~gone /\ hooked /\ prompt = 0 /\ moves < 1 /\ Len(up) < MaxMsgs
     /\ hooked' = FALSE /\ moves' = moves + 1
     /\ up' = Append(up, [t |-> "tab"])
-    /\ UNCHANGED <<slot, issued, down, enabled, prompt, sent, sudo, gone, tokens,
+    /\ UNCHANGED <<slot, held, issued, down, enabled, prompt, sent, sudo, gone, tokens,
                    session, stored, lost, accepted, bad>>
 
 \* Back to the Passkeys tab: a new hook, and the button as last rendered.
 TabBack ==
     /\ ~gone /\ ~hooked
     /\ hooked' = TRUE
-    /\ UNCHANGED <<slot, issued, up, down, enabled, prompt, sent, sudo, gone, tokens,
+    /\ UNCHANGED <<slot, held, issued, up, down, enabled, prompt, sent, sudo, gone, tokens,
                    session, stored, moves, lost, accepted, bad>>
 
 \* Sudo mode ends: the 20 minutes pass, or the session token is deleted.
 Expire ==
     /\ Kind # "login" /\ sudo
     /\ sudo' = FALSE
-    /\ UNCHANGED <<slot, issued, up, down, enabled, prompt, sent, gone, tokens,
+    /\ UNCHANGED <<slot, held, issued, up, down, enabled, prompt, sent, gone, tokens,
                    session, stored, accepted, bad, hooked, moves, lost>>
 
 -----------------------------------------------------------------------------
@@ -201,13 +211,14 @@ Start ==
     /\ up' = Tail(up)
     /\ IF Kind = "register" /\ SudoAtStart /\ ~sudo THEN
           /\ gone' = TRUE   \* require_sudo_redirect
-          /\ UNCHANGED <<slot, issued, down>>
+          /\ UNCHANGED <<slot, held, issued, down>>
        ELSE IF StartIgnoredWhilePending /\ slot # 0 THEN
           /\ Reply(slot, 0)
-          /\ UNCHANGED <<slot, issued, gone>>
+          /\ UNCHANGED <<slot, held, issued, gone>>
        ELSE
           /\ issued < MaxC
           /\ slot' = issued + 1 /\ issued' = issued + 1
+          /\ held' = IF CeremonyStore THEN held \cup {issued + 1} ELSE held
           /\ Reply(issued + 1, issued + 1)
           /\ UNCHANGED gone
     /\ UNCHANGED <<enabled, prompt, sent, sudo, tokens, session, stored, accepted, bad, hooked, moves, lost>>
@@ -217,10 +228,11 @@ Respond ==
     /\ up # <<>> /\ Head(up).t = "response" /\ ~gone /\ Len(down) < MaxMsgs
     /\ LET r == Head(up)
            sudoFails == Kind = "register" /\ SudoAtFinish /\ ~sudo
-           ok == ~sudoFails /\ slot = r.c /\ Allowed(r.signer)
+           ok == ~sudoFails /\ r.c \in Findable(slot, held) /\ Allowed(r.signer)
            newSlot == IF ConsumesCeremony THEN 0 ELSE slot
        IN /\ up' = Tail(up)
           /\ slot' = newSlot
+          /\ held' = IF CeremonyStore /\ ConsumesCeremony THEN held \ {r.c} ELSE held
           /\ IF sudoFails THEN gone' = TRUE ELSE UNCHANGED gone
           /\ Reply(newSlot, 0)
           /\ IF ok THEN
@@ -251,7 +263,7 @@ Tab ==
     /\ up' = Tail(up)
     /\ slot' = IF TabSwitchClearsCeremony THEN 0 ELSE slot
     /\ Reply(slot', 0)
-    /\ UNCHANGED <<issued, enabled, prompt, sent, sudo, gone, tokens, session, stored,
+    /\ UNCHANGED <<held, issued, enabled, prompt, sent, sudo, gone, tokens, session, stored,
                    hooked, moves, lost, accepted, bad>>
 
 \* passkey_cancel
@@ -259,6 +271,7 @@ Cancel ==
     /\ up # <<>> /\ Head(up).t = "cancel" /\ ~gone /\ Len(down) < MaxMsgs
     /\ up' = Tail(up)
     /\ slot' = IF CancelClears THEN 0 ELSE slot
+    /\ held' = IF CancelClears THEN held \ {Head(up).c} ELSE held
     /\ Reply(slot', 0)
     /\ UNCHANGED <<issued, enabled, prompt, sent, sudo, gone, tokens, session, stored, accepted, bad, hooked, moves, lost>>
 
@@ -279,7 +292,7 @@ Post(i, from) ==
                 !.tokenForeign = @ \/ (works /\ from # "this"),
                 !.wrongUser = @ \/ (works /\ ~refusedUser /\ from = "this"
                                     /\ Kind = "reauth" /\ tk.user # Me)]
-    /\ UNCHANGED <<slot, issued, up, down, enabled, prompt, sent, sudo, gone, stored, accepted, hooked, moves, lost>>
+    /\ UNCHANGED <<slot, held, issued, up, down, enabled, prompt, sent, sudo, gone, stored, accepted, hooked, moves, lost>>
 
 -----------------------------------------------------------------------------
 Next ==
@@ -296,7 +309,7 @@ StateBound == Len(tokens) <= 2
 (* Rules. Each is checked by scripts/check-passkey-ceremony.               *)
 
 TypeOK ==
-    /\ slot \in 0..MaxC /\ issued \in 0..MaxC /\ prompt \in 0..MaxC
+    /\ slot \in 0..MaxC /\ held \subseteq 1..MaxC /\ issued \in 0..MaxC /\ prompt \in 0..MaxC
     /\ session \in Users \cup {None}
 
 \* A ceremony's challenge is accepted at most once.
