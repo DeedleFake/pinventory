@@ -177,6 +177,20 @@ defmodule PinventoryWeb.NamingConventionLiveTest do
     assert has_element?(view, "#convention-save[disabled]")
   end
 
+  test "a second keep or load click after the warning closed changes nothing", %{conn: conn} do
+    sam = user_scope_fixture(user_fixture(%{email: "sam@example.com"}))
+    {:ok, view, _html} = live(conn, ~p"/items/naming-convention")
+
+    view |> form("#convention-form", convention: %{text: "My version"}) |> render_change()
+    {:ok, _} = NamingConvention.save(sam, 0, "Sam's version")
+    view |> element("#convention-stale-keep") |> render_click()
+    render_hook(view, "keep_my_edits", %{})
+    render_hook(view, "load_latest", %{})
+
+    assert has_element?(view, "#convention-text", "My version")
+    refute has_element?(view, "#convention-save[disabled]")
+  end
+
   test "shows who else has the convention open", %{conn: conn} do
     sam = user_fixture(%{email: "sam@example.com"})
     {:ok, view, _html} = live(conn, ~p"/items/naming-convention")
