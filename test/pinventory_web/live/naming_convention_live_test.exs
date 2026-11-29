@@ -118,6 +118,21 @@ defmodule PinventoryWeb.NamingConventionLiveTest do
     assert %{number: 3, text: "Plural names"} = NamingConvention.current()
   end
 
+  test "a compare or view change sent as the history closes leaves it closed", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, _} = NamingConvention.save(scope, 0, "Plural names")
+    {:ok, view, _html} = live(conn, ~p"/items/naming-convention?version=1")
+
+    render_patch(view, ~p"/items/naming-convention")
+    render_hook(view, "compare_versions", %{"from" => "0", "to" => "1"})
+    render_hook(view, "set_diff_view", %{"view" => "split"})
+
+    refute has_element?(view, "#convention-history-summary")
+    assert has_element?(view, "#convention-text", "Plural names")
+  end
+
   test "an unedited page loads a save made elsewhere", %{conn: conn} do
     sam = user_scope_fixture(user_fixture(%{email: "sam@example.com"}))
     {:ok, view, _html} = live(conn, ~p"/items/naming-convention")

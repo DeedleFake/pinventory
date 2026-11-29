@@ -909,6 +909,21 @@ defmodule PinventoryWeb.EditItemLiveTest do
       refute has_element?(view, "#note-history")
     end
 
+    test "a compare or view change sent as the panel closes leaves it closed", %{
+      conn: conn,
+      scope: scope
+    } do
+      item = item_with_notes(scope, [{scope, "Fridge"}, {scope, "Freezer"}])
+      {:ok, view, _html} = live(conn, ~p"/item/#{item}?note=2")
+
+      render_patch(view, ~p"/item/#{item}")
+      render_hook(view, "compare_versions", %{"from" => "0", "to" => "2"})
+      render_hook(view, "set_diff_view", %{"view" => "split"})
+
+      refute has_element?(view, "#note-history")
+      assert has_element?(view, "#item_notes", "Freezer")
+    end
+
     test "a range with four authors names two and others", %{conn: conn, scope: scope} do
       edits =
         for {email, text} <- [
