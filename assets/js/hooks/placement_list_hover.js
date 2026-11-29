@@ -55,6 +55,20 @@ export function setCanvasHover(row, on) {
   return row.classList.contains("is-canvas-hover")
 }
 
+const HOVER_CLASSES = ["is-list-hover", "is-canvas-hover"]
+
+/**
+ * LiveSocket `dom.onBeforeElUpdated` callback. A patch sets `class` from the
+ * server's HTML, which has no hover classes, so carry them onto the new
+ * element.
+ */
+export function keepHoverClasses(fromEl, toEl) {
+  if (!fromEl.classList || !toEl.classList) return
+  for (const name of HOVER_CLASSES) {
+    if (fromEl.classList.contains(name)) toEl.classList.add(name)
+  }
+}
+
 function rowLocationId(event, listEl) {
   const target = event.target
   if (!target || typeof target.closest !== "function") return null
