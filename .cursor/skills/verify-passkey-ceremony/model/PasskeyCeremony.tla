@@ -49,7 +49,13 @@ CONSTANTS
     \* passkey_register checks sudo before it starts a ceremony.
     SudoAtStart,
     \* passkey_attestation checks sudo before it stores the passkey.
-    SudoAtFinish
+    SudoAtFinish,
+    \* The ceremony survives a reconnect: the new LiveView process finds the
+    \* challenge the browser's open prompt was made for. FALSE: mount/3
+    \* starts with @passkey_ceremony nil.
+    ReconnectKeepsCeremony,
+    \* register: leaving the Passkeys tab clears @passkey_ceremony.
+    TabSwitchClearsCeremony
 
 Users == {Me, Other}
 None == "none"
@@ -67,15 +73,18 @@ VARIABLES
     tokens,    \* minted login tokens: [user, used]
     session,   \* who this browser is signed in as
     stored,    \* register: passkeys stored
+    hooked,    \* the Passkey hook is mounted (register: the Passkeys tab shows)
+    moves,     \* reconnects and tab switches so far, to bound the state space
+    lost,      \* ghost: challenges whose prompt was open across a reconnect
     accepted,  \* ghost: challenges whose response was accepted
     bad        \* ghost: which rules a step broke
 
 vars == <<slot, issued, up, down, enabled, prompt, sent, sudo, gone, tokens,
-          session, stored, accepted, bad>>
+          session, stored, hooked, moves, lost, accepted, bad>>
 
 NoBad == [reused |-> FALSE, wrongUser |-> FALSE, tokenReused |-> FALSE,
           tokenForeign |-> FALSE, noSudo |-> FALSE, refused |-> FALSE,
-          replayed |-> FALSE]
+          replayed |-> FALSE, reconnectRefused |-> FALSE]
 
 Init ==
     /\ slot = 0 /\ issued = 0 /\ up = <<>> /\ down = <<>>
@@ -84,6 +93,7 @@ Init ==
     /\ gone = FALSE /\ tokens = <<>>
     /\ session = IF Kind = "login" THEN None ELSE Me
     /\ stored = 0 /\ accepted = {} /\ bad = NoBad
+    /\ hooked = TRUE /\ moves = 0 /\ lost = {}
 
 \* Passkeys that may answer this ceremony.
 Allowed(signer) == IF Kind = "reauth" /\ ReauthBindsUser THEN signer = Me ELSE TRUE
@@ -98,25 +108,26 @@ Reply(newSlot, push) == down' = Append(down, [disabled |-> newSlot # 0, push |->
 \* A click on the enabled button. The button is disabled={@passkey_ceremony
 \* != nil}, but a second click can land before the reply that disables it.
 Click ==
-    /\ ~gone /\ enabled /\ Len(up) < MaxMsgs
+    /\ ~gone /\ enabled /\ hooked /\ Len(up) < MaxMsgs
     /\ up' = Append(up, [t |-> "start"])
     /\ UNCHANGED <<slot, issued, down, enabled, prompt, sent, sudo, gone, tokens,
-                   session, stored, accepted, bad>>
+                   session, stored, accepted, bad, hooked, moves, lost>>
 
 \* The browser applies a reply. passkey.js runs navigator.credentials for a
 \* pushed ceremony. The browser rejects a second request while one is open
-\* (NotAllowedError), and the hook sends passkey_cancel.
+\* (NotAllowedError), and the hook sends passkey_cancel. A push that
+\* arrives after the hook was destroyed has no listener and is dropped.
 Receive ==
     /\ down # <<>> /\ ~gone
     /\ LET m == Head(down) IN
        /\ enabled' = ~m.disabled
-       /\ IF m.push = 0 THEN UNCHANGED <<prompt, up>>
+       /\ IF m.push = 0 \/ ~hooked THEN UNCHANGED <<prompt, up>>
           ELSE IF prompt # 0 THEN
                /\ Len(up) < MaxMsgs /\ up' = Append(up, [t |-> "cancel"])
                /\ UNCHANGED prompt
           ELSE /\ prompt' = m.push /\ UNCHANGED up
     /\ down' = Tail(down)
-    /\ UNCHANGED <<slot, issued, sent, sudo, gone, tokens, session, stored, accepted, bad>>
+    /\ UNCHANGED <<slot, issued, sent, sudo, gone, tokens, session, stored, accepted, bad, hooked, moves, lost>>
 
 \* The user completes the prompt with a passkey: passkey_assertion, or
 \* passkey_attestation on the register page.
@@ -126,13 +137,13 @@ Complete(signer) ==
     /\ LET r == [t |-> "response", c |-> prompt, signer |-> signer, resend |-> FALSE] IN
        /\ up' = Append(up, r) /\ sent' = sent \cup {r}
     /\ prompt' = 0
-    /\ UNCHANGED <<slot, issued, down, enabled, sudo, gone, tokens, session, stored, accepted, bad>>
+    /\ UNCHANGED <<slot, issued, down, enabled, sudo, gone, tokens, session, stored, accepted, bad, hooked, moves, lost>>
 
 \* The user dismisses the prompt, or it times out: passkey_cancel.
 Dismiss ==
     /\ prompt # 0 /\ ~gone /\ Len(up) < MaxMsgs
     /\ up' = Append(up, [t |-> "cancel"]) /\ prompt' = 0
-    /\ UNCHANGED <<slot, issued, down, enabled, sent, sudo, gone, tokens, session, stored, accepted, bad>>
+    /\ UNCHANGED <<slot, issued, down, enabled, sent, sudo, gone, tokens, session, stored, accepted, bad, hooked, moves, lost>>
 
 \* The same response arrives again, for example a client retry. Synced
 \* passkeys report sign count 0, which advance_sign_count/2 accepts every
@@ -141,14 +152,45 @@ Resend ==
     /\ ~gone /\ Len(up) < MaxMsgs /\ sent # {}
     /\ \E r \in sent : up' = Append(up, [r EXCEPT !.resend = TRUE])
     /\ UNCHANGED <<slot, issued, down, enabled, prompt, sent, sudo, gone, tokens,
-                   session, stored, accepted, bad>>
+                   session, stored, accepted, bad, hooked, moves, lost>>
+
+\* The socket drops and LiveView reconnects: a new process runs mount/3,
+\* and events and replies on the old socket are lost. The browser's open
+\* prompt stays open, and the hook still sends its result.
+Reconnect ==
+    /\ ~gone /\ moves < 1
+    /\ LET keep == IF ReconnectKeepsCeremony THEN slot ELSE 0 IN
+       /\ slot' = keep
+       /\ up' = <<>>
+       /\ down' = <<[disabled |-> keep # 0, push |-> 0]>>
+       /\ lost' = IF prompt # 0 /\ slot = prompt /\ keep # prompt THEN lost \cup {prompt} ELSE lost
+    /\ moves' = moves + 1
+    /\ UNCHANGED <<issued, enabled, prompt, sent, sudo, gone, tokens, session, stored,
+                   hooked, accepted, bad>>
+
+\* register: the user opens another Settings tab (a patch), which
+\* unrenders the Passkeys section and destroys its hook. The browser's
+\* prompt is modal, so this happens only while none is open.
+TabAway ==
+    /\ Kind = "register" /\ ~gone /\ hooked /\ prompt = 0 /\ moves < 1 /\ Len(up) < MaxMsgs
+    /\ hooked' = FALSE /\ moves' = moves + 1
+    /\ up' = Append(up, [t |-> "tab"])
+    /\ UNCHANGED <<slot, issued, down, enabled, prompt, sent, sudo, gone, tokens,
+                   session, stored, lost, accepted, bad>>
+
+\* Back to the Passkeys tab: a new hook, and the button as last rendered.
+TabBack ==
+    /\ ~gone /\ ~hooked
+    /\ hooked' = TRUE
+    /\ UNCHANGED <<slot, issued, up, down, enabled, prompt, sent, sudo, gone, tokens,
+                   session, stored, moves, lost, accepted, bad>>
 
 \* Sudo mode ends: the 20 minutes pass, or the session token is deleted.
 Expire ==
     /\ Kind # "login" /\ sudo
     /\ sudo' = FALSE
     /\ UNCHANGED <<slot, issued, up, down, enabled, prompt, sent, gone, tokens,
-                   session, stored, accepted, bad>>
+                   session, stored, accepted, bad, hooked, moves, lost>>
 
 -----------------------------------------------------------------------------
 (* LiveView                                                                *)
@@ -168,7 +210,7 @@ Start ==
           /\ slot' = issued + 1 /\ issued' = issued + 1
           /\ Reply(issued + 1, issued + 1)
           /\ UNCHANGED gone
-    /\ UNCHANGED <<enabled, prompt, sent, sudo, tokens, session, stored, accepted, bad>>
+    /\ UNCHANGED <<enabled, prompt, sent, sudo, tokens, session, stored, accepted, bad, hooked, moves, lost>>
 
 \* passkey_assertion, or passkey_attestation on the register page.
 Respond ==
@@ -197,9 +239,20 @@ Respond ==
                 \* before the check), so once one is handled the rule is moot:
                 \* LiveView does not resend events, Resend is here for replay.
                 !.refused = @ \/ (~ok /\ Rightful(r.signer) /\ ~sudoFails
-                                   /\ ~r.resend /\ ~bad.replayed),
+                                   /\ ~r.resend /\ ~bad.replayed /\ r.c \notin lost),
+                !.reconnectRefused = @ \/ (~ok /\ Rightful(r.signer) /\ ~sudoFails
+                                            /\ ~r.resend /\ r.c \in lost),
                 !.replayed = @ \/ r.resend]
-    /\ UNCHANGED <<issued, enabled, prompt, sent, sudo, session>>
+    /\ UNCHANGED <<issued, enabled, prompt, sent, sudo, session, hooked, moves, lost>>
+
+\* handle_params/3 for the new tab: load_tab/2.
+Tab ==
+    /\ up # <<>> /\ Head(up).t = "tab" /\ ~gone /\ Len(down) < MaxMsgs
+    /\ up' = Tail(up)
+    /\ slot' = IF TabSwitchClearsCeremony THEN 0 ELSE slot
+    /\ Reply(slot', 0)
+    /\ UNCHANGED <<issued, enabled, prompt, sent, sudo, gone, tokens, session, stored,
+                   hooked, moves, lost, accepted, bad>>
 
 \* passkey_cancel
 Cancel ==
@@ -207,7 +260,7 @@ Cancel ==
     /\ up' = Tail(up)
     /\ slot' = IF CancelClears THEN 0 ELSE slot
     /\ Reply(slot', 0)
-    /\ UNCHANGED <<issued, enabled, prompt, sent, sudo, gone, tokens, session, stored, accepted, bad>>
+    /\ UNCHANGED <<issued, enabled, prompt, sent, sudo, gone, tokens, session, stored, accepted, bad, hooked, moves, lost>>
 
 -----------------------------------------------------------------------------
 (* The login token: phx-trigger-action posts it to UserSessionController   *)
@@ -226,13 +279,13 @@ Post(i, from) ==
                 !.tokenForeign = @ \/ (works /\ from # "this"),
                 !.wrongUser = @ \/ (works /\ ~refusedUser /\ from = "this"
                                     /\ Kind = "reauth" /\ tk.user # Me)]
-    /\ UNCHANGED <<slot, issued, up, down, enabled, prompt, sent, sudo, gone, stored, accepted>>
+    /\ UNCHANGED <<slot, issued, up, down, enabled, prompt, sent, sudo, gone, stored, accepted, hooked, moves, lost>>
 
 -----------------------------------------------------------------------------
 Next ==
-    \/ Click \/ Receive \/ Dismiss \/ Resend \/ Expire
+    \/ Click \/ Receive \/ Dismiss \/ Resend \/ Expire \/ Reconnect \/ TabAway \/ TabBack
     \/ \E s \in Users : Complete(s)
-    \/ Start \/ Respond \/ Cancel
+    \/ Start \/ Respond \/ Cancel \/ Tab
     \/ \E i \in 1..Len(tokens), from \in {"this", "elsewhere"} : Post(i, from)
 
 Spec == Init /\ [][Next]_vars
@@ -262,11 +315,16 @@ TokenStaysInBrowser == ~bad.tokenForeign
 PasskeyAddedOnlyInSudo == ~bad.noSudo
 
 \* When the user completes the browser's prompt with their own passkey, it
-\* works (unless sudo ran out on the register page).
+\* works (unless sudo ran out on the register page). A prompt that was open
+\* across a reconnect is PromptSurvivesReconnect's.
 CompletedPromptWorks == ~bad.refused
 
-\* With nothing in flight and no prompt open, the button is usable and no
-\* ceremony is held.
+\* A prompt the user completes works even if the socket reconnected while
+\* it was open.
+PromptSurvivesReconnect == ~bad.reconnectRefused
+
+\* With nothing in flight, no prompt open, and the button on screen, the
+\* button is usable and no ceremony is held.
 ButtonNeverStuck ==
-    (~gone /\ up = <<>> /\ down = <<>> /\ prompt = 0) => (enabled /\ slot = 0)
+    (~gone /\ hooked /\ up = <<>> /\ down = <<>> /\ prompt = 0) => (enabled /\ slot = 0)
 =============================================================================
