@@ -384,6 +384,40 @@ defmodule PinventoryWeb.EditItemLiveTest do
     refute html =~ ~s(id="item-suggestions")
   end
 
+  test "keeps suggestions open when the name is refocused as the blur delay ends", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, existing} = Items.create_item(scope, %{name: "Screwdriver set"})
+
+    {:ok, view, _html} = live(conn, ~p"/item")
+
+    view
+    |> element("#item_name")
+    |> render_focus()
+
+    view
+    |> form("#item-form", item: %{name: "Screw"})
+    |> render_change()
+
+    view
+    |> element("#item_name")
+    |> render_blur()
+
+    busy = fn ms ->
+      Task.async(fn -> :sys.replace_state(view.pid, &tap(&1, fn _ -> Process.sleep(ms) end)) end)
+    end
+
+    first_busy = busy.(100)
+    Process.sleep(10)
+    refocus = Task.async(fn -> view |> element("#item_name") |> render_focus() end)
+    Process.sleep(10)
+    second_busy = busy.(250)
+    Task.await_many([first_busy, refocus, second_busy])
+
+    assert has_element?(view, "#item-suggestion-#{existing.id}", "Screwdriver set")
+  end
+
   test "does not reopen suggestions when editing quantities after blur", %{
     conn: conn,
     scope: scope
