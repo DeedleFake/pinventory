@@ -146,6 +146,30 @@ defmodule PinventoryWeb.ItemsLiveTest do
     refute has_element?(view, "#items a", "Tape")
   end
 
+  test "locations and items changed elsewhere show up", %{conn: conn, scope: scope} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    {:ok, garage} = Locations.create(scope, %{name: "Garage"})
+    {:ok, _} = Items.create_item(scope, %{name: "Drill"}, %{garage.id => 3})
+
+    assert has_element?(view, "#items-filter-form option", "Garage")
+    assert has_element?(view, "#items a", "Drill")
+    assert has_element?(view, "#items a", "3 total in 1 location")
+  end
+
+  test "a location filter deleted elsewhere is cleared", %{conn: conn, scope: scope} do
+    {:ok, attic} = Locations.create(scope, %{name: "Attic"})
+    {:ok, _} = Items.create_item(scope, %{name: "Lamp"})
+    {:ok, view, _html} = live(conn, ~p"/?q=la&location=#{attic.id}")
+    refute has_element?(view, "#items a", "Lamp")
+
+    {:ok, _} = Locations.delete(scope, attic)
+
+    assert_patch(view, "/?q=la")
+    refute has_element?(view, "#items-filter-form option", "Attic")
+    assert has_element?(view, "#items a", "Lamp")
+  end
+
   test "shows no-match empty state when filters exclude everything", %{conn: conn, scope: scope} do
     {:ok, _} = Items.create_item(scope, %{name: "Hammer"})
 
