@@ -1039,6 +1039,27 @@ defmodule PinventoryWeb.EditItemLiveTest do
       assert {saved.name, Items.stock_map(saved)} == {"Oat milk", %{garage.id => 4}}
     end
 
+    test "a reloaded name and notes reach the fields even while focused", %{
+      conn: conn,
+      sam: sam,
+      item: item
+    } do
+      {:ok, mine, _html} = live(conn, ~p"/item/#{item}")
+      {:ok, theirs, _html} = live(log_in_user(build_conn(), sam), ~p"/item/#{item}")
+
+      theirs
+      |> form("#item-form", item: %{name: "Oat milk", notes: "Door shelf"})
+      |> render_submit()
+
+      assert_push_event(mine, "reload-field", %{id: "item_name", from: "Milk", to: "Oat milk"})
+
+      assert_push_event(mine, "reload-field", %{
+        id: "item_notes",
+        from: "Fridge",
+        to: "Door shelf"
+      })
+    end
+
     test "an edited section warns and blocks Save until resolved", %{
       conn: conn,
       sam: sam,

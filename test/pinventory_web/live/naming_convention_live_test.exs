@@ -144,6 +144,20 @@ defmodule PinventoryWeb.NamingConventionLiveTest do
     refute has_element?(view, "#convention-stale")
   end
 
+  test "a reloaded convention reaches the text box even while focused", %{conn: conn} do
+    sam = user_scope_fixture(user_fixture(%{email: "sam@example.com"}))
+    {:ok, view, _html} = live(conn, ~p"/items/naming-convention")
+    before = NamingConvention.current().text
+
+    {:ok, _} = NamingConvention.save(sam, 0, "Sam's version")
+
+    assert_push_event(view, "reload-field", %{
+      id: "convention-text",
+      from: ^before,
+      to: "Sam's version"
+    })
+  end
+
   test "edited text warns live, and keeping it saves on top", %{conn: conn} do
     sam = user_scope_fixture(user_fixture(%{email: "sam@example.com"}))
     {:ok, view, _html} = live(conn, ~p"/items/naming-convention")

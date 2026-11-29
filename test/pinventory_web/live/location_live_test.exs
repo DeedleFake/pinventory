@@ -540,6 +540,19 @@ defmodule PinventoryWeb.LocationLiveTest do
       assert has_element?(mine, "#location-activity-list", "Shed")
     end
 
+    test "a reloaded name reaches the field even while focused", %{
+      conn: conn,
+      sam: sam,
+      garage: garage
+    } do
+      {:ok, mine, _html} = live(conn, ~p"/location/#{garage.id}")
+      {:ok, theirs, _html} = live(log_in_user(build_conn(), sam), ~p"/location/#{garage.id}")
+
+      theirs |> form("#location-form", location: %{name: "Shed"}) |> render_submit()
+
+      assert_push_event(mine, "reload-field", %{id: "location_name", from: "Garage", to: "Shed"})
+    end
+
     test "an edited name warns, and keeping it saves on top", %{
       conn: conn,
       sam: sam,
