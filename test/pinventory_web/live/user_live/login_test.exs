@@ -214,5 +214,31 @@ defmodule PinventoryWeb.UserLive.LoginTest do
       lv |> element("#passkey-login") |> render_hook("passkey_unsupported", %{})
       refute has_element?(lv, "#passkey-login-button")
     end
+
+    test "a second start while a ceremony is pending keeps the first challenge", %{conn: conn} do
+      user = user_fixture()
+      {auth, _} = passkey_fixture(user)
+      {:ok, lv, _html} = live(conn, ~p"/user/log-in")
+
+      lv |> element("#passkey-login") |> render_hook("passkey_start", %{})
+      assert_push_event lv, "passkey:authenticate", %{options: options}
+
+      lv |> element("#passkey-login") |> render_hook("passkey_start", %{})
+      refute_push_event lv, "passkey:authenticate", %{options: _}
+
+      lv
+      |> element("#passkey-login")
+      |> render_hook("passkey_assertion", %{
+        credential: SoftAuthenticator.get(auth, options, user_handle: Ecto.UUID.dump!(user.id))
+      })
+
+      conn = follow_trigger_action(form(lv, "#passkey_login_form"), conn)
+      assert redirected_to(conn) == ~p"/"
+
+      {session_user, _} =
+        Pinventory.Accounts.get_user_by_session_token(get_session(conn, :user_token))
+
+      assert session_user.id == user.id
+    end
   end
 end

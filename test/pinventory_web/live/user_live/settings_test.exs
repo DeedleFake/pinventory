@@ -421,6 +421,30 @@ defmodule PinventoryWeb.UserLive.SettingsTest do
       assert Accounts.list_passkey_credentials(user) == []
     end
 
+    test "a second register while a ceremony is pending keeps the first challenge", %{
+      conn: conn,
+      user: user
+    } do
+      {:ok, lv, _html} = live(conn, ~p"/user/settings")
+      auth = SoftAuthenticator.new()
+
+      lv |> element("#passkeys-section") |> render_hook("passkey_register", %{})
+      assert_push_event lv, "passkey:register", %{options: options}
+
+      lv |> element("#passkeys-section") |> render_hook("passkey_register", %{})
+      refute_push_event lv, "passkey:register", %{options: _}
+
+      html =
+        lv
+        |> element("#passkeys-section")
+        |> render_hook("passkey_attestation", %{
+          credential: SoftAuthenticator.create(auth, options)
+        })
+
+      assert html =~ "Passkey added."
+      assert [_] = Accounts.list_passkey_credentials(user)
+    end
+
     test "removes a passkey", %{conn: conn, user: user} do
       {_, cred} = passkey_fixture(user)
       {:ok, lv, _html} = live(conn, ~p"/user/settings")
