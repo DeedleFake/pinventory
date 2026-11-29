@@ -445,6 +445,40 @@ defmodule PinventoryWeb.UserLive.SettingsTest do
       assert [_] = Accounts.list_passkey_credentials(user)
     end
 
+    test "a prompt left open across a reconnect still adds the passkey", %{
+      conn: conn,
+      user: user
+    } do
+      conn = put_session(conn, :passkey_binding, "b")
+      {:ok, before, _html} = live(conn, ~p"/user/settings")
+      before |> element("#add-passkey-button") |> render_click()
+      assert_push_event before, "passkey:register", %{options: options}
+
+      {:ok, lv, _html} = live(conn, ~p"/user/settings")
+
+      html =
+        lv
+        |> element("#passkeys-section")
+        |> render_hook("passkey_attestation", %{
+          challenge: options.challenge,
+          credential: SoftAuthenticator.create(SoftAuthenticator.new(), options)
+        })
+
+      assert html =~ "Passkey added."
+      assert [_] = Accounts.list_passkey_credentials(user)
+    end
+
+    test "Add passkey works again after leaving the tab mid-start", %{conn: conn} do
+      {:ok, lv, _html} = live(conn, ~p"/user/settings")
+      lv |> element("#add-passkey-button") |> render_click()
+      assert_push_event lv, "passkey:register", %{options: _}
+
+      render_patch(lv, ~p"/user/settings/users")
+      render_patch(lv, ~p"/user/settings")
+
+      refute has_element?(lv, "#add-passkey-button[disabled]")
+    end
+
     test "removes a passkey", %{conn: conn, user: user} do
       {_, cred} = passkey_fixture(user)
       {:ok, lv, _html} = live(conn, ~p"/user/settings")
