@@ -590,6 +590,34 @@ defmodule PinventoryWeb.MCPRouterTest do
       assert AuditHelpers.edit_heading(latest) =~ "#{user.email} via Claude on phone"
     end
 
+    test "a refusal still answers when its location is deleted right after", %{
+      secret: secret,
+      user: user,
+      towels: towels
+    } do
+      scope = user_scope_fixture(user)
+      {:ok, shelf} = Locations.create(scope, %{name: "Shelf"})
+      on_exit(fn -> :telemetry.detach("delete-shelf-after-refusal") end)
+
+      :telemetry.attach(
+        "delete-shelf-after-refusal",
+        [:pinventory, :repo, :query],
+        fn _event, _measurements, %{query: query}, _config ->
+          if query == "rollback" do
+            :telemetry.detach("delete-shelf-after-refusal")
+            {:ok, _} = Locations.delete(scope, shelf)
+          end
+        end,
+        nil
+      )
+
+      result = call(secret, "change_stock", %{item_id: towels.id, location_id: shelf.id, add: -1})
+
+      assert result["isError"]
+      assert text(result) =~ "below zero"
+      assert Locations.get(shelf.id) == nil
+    end
+
     test "refuses bad changes and writes nothing", %{
       secret: secret,
       towels: towels,
