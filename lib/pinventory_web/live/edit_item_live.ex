@@ -1165,7 +1165,9 @@ defmodule PinventoryWeb.EditItemLive do
   end
 
   defp put_typed_quantity(socket, location_id, :error, raw) do
-    update(socket, :invalid_quantities, &Map.put(&1, location_id, raw))
+    socket
+    |> update(:invalid_quantities, &Map.put(&1, location_id, raw))
+    |> sync_dirty()
   end
 
   # Browser form change events send quantities[id] and _target, not phx-value-location-id.
@@ -1221,7 +1223,10 @@ defmodule PinventoryWeb.EditItemLive do
       end)
 
     notes_dirty? = current_notes(socket.assigns) != socket.assigns.item.notes
-    dirty? = name != socket.assigns.baseline_name or stock_dirty? or notes_dirty?
+
+    dirty? =
+      name != socket.assigns.baseline_name or stock_dirty? or notes_dirty? or
+        socket.assigns.invalid_quantities != %{}
 
     socket
     |> assign(:name_dirty?, name_dirty?)
