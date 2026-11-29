@@ -474,6 +474,10 @@ defmodule PinventoryWeb.NamingConventionLive do
     {:noreply, show_version(socket, socket.assigns.stale)}
   end
 
+  def handle_event(event, _params, %{assigns: %{history: nil}} = socket)
+      when event in ~w(compare_versions set_diff_view),
+      do: {:noreply, socket}
+
   def handle_event("compare_versions", %{"from" => from, "to" => to}, socket) do
     {:noreply,
      update(socket, :history, fn history ->
