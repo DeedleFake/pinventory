@@ -378,10 +378,9 @@ defmodule PinventoryWeb.EditItemLiveTest do
     |> element("#item_name")
     |> render_blur()
 
-    send(view.pid, :hide_name_suggestions)
-    html = render(view)
+    Process.sleep(300)
 
-    refute html =~ ~s(id="item-suggestions")
+    refute has_element?(view, "#item-suggestions")
   end
 
   test "keeps suggestions open when the name is refocused as the blur delay ends", %{
@@ -441,8 +440,7 @@ defmodule PinventoryWeb.EditItemLiveTest do
     |> element("#item_name")
     |> render_blur()
 
-    send(view.pid, :hide_name_suggestions)
-    _ = render(view)
+    Process.sleep(300)
 
     set_quantity(view, garage.id, 2)
 

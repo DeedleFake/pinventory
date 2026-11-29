@@ -710,8 +710,8 @@ defmodule PinventoryWeb.EditItemLive do
   end
 
   def handle_event("name_blur", _params, socket) do
-    socket = cancel_hide_suggestions(socket)
-    ref = Process.send_after(self(), :hide_name_suggestions, @hide_suggestions_ms)
+    ref = make_ref()
+    Process.send_after(self(), {:hide_name_suggestions, ref}, @hide_suggestions_ms)
 
     {:noreply, assign(socket, :hide_suggestions_ref, ref)}
   end
@@ -918,9 +918,14 @@ defmodule PinventoryWeb.EditItemLive do
   end
 
   @impl true
-  def handle_info(:hide_name_suggestions, socket) do
+  def handle_info(
+        {:hide_name_suggestions, ref},
+        %{assigns: %{hide_suggestions_ref: ref}} = socket
+      ) do
     {:noreply, clear_suggestions(socket)}
   end
+
+  def handle_info({:hide_name_suggestions, _ref}, socket), do: {:noreply, socket}
 
   def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff"}, socket) do
     {:noreply, Presence.refresh_editors(socket)}
@@ -1141,13 +1146,7 @@ defmodule PinventoryWeb.EditItemLive do
     |> assign(:suggestions, [])
   end
 
-  defp cancel_hide_suggestions(socket) do
-    if ref = socket.assigns[:hide_suggestions_ref] do
-      Process.cancel_timer(ref)
-    end
-
-    assign(socket, :hide_suggestions_ref, nil)
-  end
+  defp cancel_hide_suggestions(socket), do: assign(socket, :hide_suggestions_ref, nil)
 
   defp parse_adjust_delta("1"), do: {:ok, 1}
   defp parse_adjust_delta("-1"), do: {:ok, -1}
