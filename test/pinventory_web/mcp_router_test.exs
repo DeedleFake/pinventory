@@ -614,7 +614,7 @@ defmodule PinventoryWeb.MCPRouterTest do
       result = call(secret, "change_stock", %{item_id: towels.id, location_id: shelf.id, add: -1})
 
       assert result["isError"]
-      assert text(result) =~ "below zero"
+      assert text(result) =~ "below zero: that location had 0 and has since been deleted"
       assert Locations.get(shelf.id) == nil
     end
 

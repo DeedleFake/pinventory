@@ -368,10 +368,10 @@ defmodule PinventoryWeb.MCPRouter do
 
   defp error_message({:below_zero, count}, location_id),
     do:
-      "below zero: #{location_name(location_id)} has #{count}. Nothing was changed. Ask the user what happened."
+      "below zero: #{location_count(location_id, count)}. Nothing was changed. Ask the user what happened."
 
   defp error_message({:not_enough, count}, location_id),
-    do: "not enough: #{location_name(location_id)} has #{count}. Nothing was changed."
+    do: "not enough: #{location_count(location_id, count)}. Nothing was changed."
 
   defp fetch(id, get) do
     with {:ok, uuid} <- Ecto.UUID.cast(id),
@@ -394,7 +394,13 @@ defmodule PinventoryWeb.MCPRouter do
     |> then(&"Nothing was changed: #{&1}.")
   end
 
-  defp location_name(location_id), do: Locations.get(location_id).name
+  # The refusal happened before this read, so the location may be gone by now.
+  defp location_count(location_id, count) do
+    case Locations.get(location_id) do
+      %{name: name} -> "#{name} has #{count}"
+      nil -> "that location had #{count} and has since been deleted"
+    end
+  end
 
   defp stock_item_json(item), do: item |> preload_stock() |> item_json()
 
