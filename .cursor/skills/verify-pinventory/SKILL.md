@@ -1,6 +1,6 @@
 ---
 name: verify-pinventory
-description: Drive the Pinventory Phoenix LiveView web UI in a real Chromium session, and its MCP endpoint with curl, against an isolated local server. Use when proving a Pinventory UI or MCP change, running /verify-pinventory, or checking login, items, the item naming convention, locations, floor plan, delete, settings, agent tokens and MCP tools, or install, offline, and theme behavior as a user would.
+description: Drive the Pinventory Phoenix LiveView web UI in a real Chromium session, and its MCP endpoint with curl, against an isolated local server. Use when proving a Pinventory UI or MCP change, running /verify-pinventory, or checking login and passkeys, items, the item naming convention, locations, floor plan, delete, settings, agent tokens and MCP tools, or install, offline, and theme behavior as a user would.
 ---
 
 # Verify Pinventory
@@ -119,7 +119,7 @@ PINVENTORY_PERSON=2 $H browser goto /item/<item-id>
 
 `goto` paths are origin-relative (`/locations`, `/item`, `/user/settings`). After LiveView clicks, `wait` the destination root id. Do not sleep a fixed number of seconds except for documented debounce (name/filter `phx-debounce="300"`). After those fills, wait 400ms by running `browser wait-enabled` or `browser wait` on the result.
 
-`click-at <selector> <x> <y>` clicks CSS pixels from the element's top-left. Prefer `#floor-plan-canvas [data-floor-plan-svg]` and keep y below the Reset view overlay. `click-box <selector> <fx> <fy>` clicks a 0–1 fraction of the bounding box (use this for existing wall/impassable geometry). `wait-attached` is for SVG nodes such as `[data-wall-id]`; Playwright treats a transparent stroke as not visible. `enabled` prints `enabled` or `disabled` (boolean `attr disabled`/`checked` is ambiguous). `click-confirm` clicks, accepts the native confirm dialog that `data-confirm` buttons open, and prints its text. It fails if no dialog appears within 5s. Plain `click` dismisses such a dialog, so the action never happens. `hover` leaves the pointer there so a following `attr class` can see `.is-list-hover`. Flash toasts sit over the header and intercept clicks (the Log out link included); dismiss them first by clicking `#flash-info` / `#flash-error`. `value` prints an input's or textarea's current value; `text` on a textarea prints blank. `scroll <selector> [top]` sets the element's `scrollTop` when given a number, waits 200ms for scroll handlers, and prints `scrollTop=<n> max=<n>`. `exists` counts DOM nodes, hidden ones too (`#polygon-finish` exists while it has the `hidden` class). `click-at` coordinates must stay inside the target's box. Check it with `browser box '#floor-plan-canvas'`.
+`click-at <selector> <x> <y>` clicks CSS pixels from the element's top-left. Prefer `#floor-plan-canvas [data-floor-plan-svg]` and keep y below the Reset view overlay. `click-box <selector> <fx> <fy>` clicks a 0–1 fraction of the bounding box (use this for existing wall/impassable geometry). `wait-attached` is for SVG nodes such as `[data-wall-id]`; Playwright treats a transparent stroke as not visible. `enabled` prints `enabled` or `disabled` (boolean `attr disabled`/`checked` is ambiguous). `click-confirm` clicks, accepts the native confirm dialog that `data-confirm` buttons open, and prints its text. It fails if no dialog appears within 5s. `click-dismiss` does the same but cancels the dialog. Plain `click` dismisses a dialog the click opens itself, so the action never happens. A dialog the server asks for after the click (picking an item name suggestion with stock or notes typed) arrives after plain `click` has returned, and nothing answers it. Use `click-confirm` or `click-dismiss` there. If a tab is left stuck on such a dialog, the next `browser` command closes it, prints `warn closed <url>: it stopped answering…`, and runs in a fresh tab, so reopen the page. `back` presses the browser's Back and prints any leave prompt it dismissed. `back-confirm` accepts that prompt and fails if none appears. The browser's own leave dialog (Back to a page opened with `goto`, or a reload) prints as `""`. `hover` leaves the pointer there so a following `attr class` can see `.is-list-hover`. Flash toasts sit over the header and intercept clicks (the Log out link included); dismiss them first by clicking `#flash-info` / `#flash-error`. `value` prints an input's or textarea's current value; `text` on a textarea prints blank. `scroll <selector> [top]` sets the element's `scrollTop` when given a number, waits 200ms for scroll handlers, and prints `scrollTop=<n> max=<n>`. `exists` counts DOM nodes, hidden ones too (`#polygon-finish` exists while it has the `hidden` class). `click-at` coordinates must stay inside the target's box. Check it with `browser box '#floor-plan-canvas'`.
 
 Stable handles:
 
@@ -203,6 +203,8 @@ Executable: `.cursor/skills/verify-pinventory/scripts/verify-pinventory`
 PINVENTORY_PERSON=2 ./.cursor/skills/verify-pinventory/scripts/verify-pinventory browser login sam@example.com verify-pass-12
 ./.cursor/skills/verify-pinventory/scripts/verify-pinventory browser click-at '#floor-plan-canvas [data-floor-plan-svg]' 150 220
 ./.cursor/skills/verify-pinventory/scripts/verify-pinventory browser click-confirm '#revoke-api-token-<token-id>'
+./.cursor/skills/verify-pinventory/scripts/verify-pinventory browser click-dismiss '#item-suggestion-<item-id>'
+./.cursor/skills/verify-pinventory/scripts/verify-pinventory browser back-confirm
 ./.cursor/skills/verify-pinventory/scripts/verify-pinventory browser value '#convention-text'
 ./.cursor/skills/verify-pinventory/scripts/verify-pinventory browser scroll '#convention-text' 800
 ./.cursor/skills/verify-pinventory/scripts/verify-pinventory cleanup
@@ -217,6 +219,14 @@ node ./.cursor/skills/verify-pinventory/scripts/pwa-check.mjs
 ```
 
 It reads `tmp/verify-pinventory/run/state.json`, prints `ok` or `fail` per check, and exits 1 on any failure. It imports `playwright-core` from `scripts/node_modules/`, so run `verify-pinventory` once first if that directory is missing. Run it against a launched instance after `doctor`. See [PWA](./features/pwa.md).
+
+One-off passkey proof (enroll, Add passkey after a tab switch, a repeated passkey start, a prompt across a LiveView reconnect, passkey sudo), which `browser` commands cannot do because a Chromium virtual authenticator lasts only one CDP session and WebAuthn needs the `localhost` origin:
+
+```bash
+node ./.cursor/skills/verify-pinventory/scripts/passkey-check.mjs
+```
+
+It reads `state.json`, opens its own incognito context on `http://localhost:<port>`, logs in with the seeded password, prints `ok` or `fail` per check, logs out, and exits 1 on any failure. It needs the `sqlite3` CLI. Each run leaves one more passkey on `verify@example.com`. See [Log in](./features/log-in.md).
 
 The harness has no select-option, current-URL, or JS-eval command. For the items location filter use `goto '/?location=<location-id>&q=<text>'`.
 
