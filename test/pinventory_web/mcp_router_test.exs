@@ -306,6 +306,41 @@ defmodule PinventoryWeb.MCPRouterTest do
              ]
     end
 
+    test "refuses a rename when someone renamed the item since the agent read it", %{
+      secret: secret,
+      user: user,
+      batteries: batteries
+    } do
+      scope = user_scope_fixture(user)
+      batteries = Items.get_item!(batteries.id)
+
+      {:ok, _} =
+        Items.update_item(
+          scope,
+          batteries,
+          %{"name" => "AA batteries (Duracell)"},
+          Items.stock_map(batteries)
+        )
+
+      before = event_count()
+
+      result =
+        call(secret, "rename_item", %{
+          item_id: batteries.id,
+          name: "AA batteries (Eneloop)",
+          read_name: "AA batteries"
+        })
+
+      assert result["isError"]
+
+      assert text(result) ==
+               "The name changed since you read it. Nothing was changed. " <>
+                 "Call list_items again and ask the user whether to rename it."
+
+      assert event_count() == before
+      assert Items.get_item!(batteries.id).name == "AA batteries (Duracell)"
+    end
+
     test "refuses an unknown item or a bad name and writes nothing", %{
       secret: secret,
       batteries: batteries
@@ -504,6 +539,31 @@ defmodule PinventoryWeb.MCPRouterTest do
       assert Enum.map(edit.events, & &1.changes) == [
                %{"name" => %{"from" => "Garage", "to" => "Shed"}}
              ]
+    end
+
+    test "refuses a rename when someone renamed the location since the agent read it", %{
+      secret: secret,
+      user: user,
+      garage: garage
+    } do
+      {:ok, _} = Locations.update(user_scope_fixture(user), garage, %{name: "Workshop"})
+      before = event_count()
+
+      result =
+        call(secret, "rename_location", %{
+          location_id: garage.id,
+          name: "Shed",
+          read_name: "Garage"
+        })
+
+      assert result["isError"]
+
+      assert text(result) ==
+               "The name changed since you read it. Nothing was changed. " <>
+                 "Call list_locations again and ask the user whether to rename it."
+
+      assert event_count() == before
+      assert Locations.get(garage.id).name == "Workshop"
     end
 
     test "refuses an unknown location or a bad name and writes nothing", %{
