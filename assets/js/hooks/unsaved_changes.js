@@ -33,7 +33,29 @@ const UnsavedChanges = {
       this.dirty = false
     }
 
+    // LiveView asks before Back or Forward to another LiveView page.
+    this.onBeforeNavigate = (event) => {
+      if (!event.detail.pop || event.detail.patch) return
+      if (!this.dirty || this.allowNext) return
+
+      if (!window.confirm(MESSAGE)) {
+        event.preventDefault()
+        return
+      }
+
+      this.allowNext = true
+      this.dirty = false
+    }
+
+    // A confirmed patch link keeps this page mounted, so warn again.
+    this.onPageLoadingStop = () => {
+      this.allowNext = false
+      this.syncFromEl()
+    }
+
     window.addEventListener("beforeunload", this.onBeforeUnload)
+    window.addEventListener("phx:before-navigate", this.onBeforeNavigate)
+    window.addEventListener("phx:page-loading-stop", this.onPageLoadingStop)
     document.addEventListener("click", this.onClick, true)
 
     // Keep push_event contract for immediate client updates between patches.
@@ -49,6 +71,8 @@ const UnsavedChanges = {
 
   destroyed() {
     window.removeEventListener("beforeunload", this.onBeforeUnload)
+    window.removeEventListener("phx:before-navigate", this.onBeforeNavigate)
+    window.removeEventListener("phx:page-loading-stop", this.onPageLoadingStop)
     document.removeEventListener("click", this.onClick, true)
   },
 
