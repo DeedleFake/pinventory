@@ -645,7 +645,10 @@ defmodule PinventoryWeb.UserLive.Settings do
 
   @impl true
   def handle_params(_params, _uri, socket) do
-    {:noreply, prepare_tab(socket)}
+    # Another tab unrenders the Passkeys section and its hook, so a pending
+    # passkey:register push may have no listener. Re-enable the button; the
+    # ceremony stays in Passkey.Ceremonies in case its prompt did open.
+    {:noreply, socket |> assign(:passkey_challenge, nil) |> prepare_tab()}
   end
 
   # Account, Users, and Activity all require a recent password login (sudo mode).
