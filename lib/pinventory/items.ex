@@ -230,6 +230,7 @@ defmodule Pinventory.Items do
     end)
     |> Repo.transaction()
     |> unwrap_item_transaction()
+    |> tap(&broadcast_saved/1)
   end
 
   @doc """
