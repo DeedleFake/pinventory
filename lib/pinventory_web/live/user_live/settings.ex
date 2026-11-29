@@ -700,6 +700,50 @@ defmodule PinventoryWeb.UserLive.Settings do
     |> assign(:activity_edits, Audit.list_recent_edits(limit: 50))
   end
 
+  defp generate_invite(socket, email) do
+    case Accounts.create_invite(email, socket.assigns.current_scope) do
+      {:ok, invite, plain_token} ->
+        invite_url = url(~p"/user/invite/#{plain_token}")
+
+        {:noreply,
+         socket
+         |> assign(:latest_url, invite_url)
+         |> assign(:latest_email, invite.email)
+         |> assign(:latest_invite_id, invite.id)
+         |> assign(:invite_form, to_form(Accounts.change_invite(%{}), as: :invite))
+         |> stream_insert(:invites, invite, at: 0)
+         |> put_flash(:info, "Invite created. Copy the link now — it will not be shown again.")}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply, assign(socket, invite_form: to_form(changeset, as: :invite, action: :insert))}
+    end
+  end
+
+  defp revoke_invite(socket, id) do
+    case Accounts.revoke_invite(id) do
+      {:ok, invite} ->
+        socket =
+          socket
+          |> stream_delete(:invites, invite)
+          |> put_flash(:info, "Invite revoked.")
+
+        socket =
+          if socket.assigns.latest_invite_id == invite.id do
+            socket
+            |> assign(:latest_url, nil)
+            |> assign(:latest_email, nil)
+            |> assign(:latest_invite_id, nil)
+          else
+            socket
+          end
+
+        {:noreply, socket}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Could not revoke invite.")}
+    end
+  end
+
   defp api_token_form(params \\ %{}, errors \\ []),
     do: to_form(params, as: :api_token, errors: errors)
 
@@ -862,48 +906,18 @@ defmodule PinventoryWeb.UserLive.Settings do
   end
 
   def handle_event("generate", %{"invite" => invite_params}, socket) do
-    email = Map.get(invite_params, "email", "")
-
-    case Accounts.create_invite(email, socket.assigns.current_scope) do
-      {:ok, invite, plain_token} ->
-        invite_url = url(~p"/user/invite/#{plain_token}")
-
-        {:noreply,
-         socket
-         |> assign(:latest_url, invite_url)
-         |> assign(:latest_email, invite.email)
-         |> assign(:latest_invite_id, invite.id)
-         |> assign(:invite_form, to_form(Accounts.change_invite(%{}), as: :invite))
-         |> stream_insert(:invites, invite, at: 0)
-         |> put_flash(:info, "Invite created. Copy the link now — it will not be shown again.")}
-
-      {:error, %Ecto.Changeset{} = changeset} ->
-        {:noreply, assign(socket, invite_form: to_form(changeset, as: :invite, action: :insert))}
+    if sudo?(socket) do
+      generate_invite(socket, Map.get(invite_params, "email", ""))
+    else
+      {:noreply, require_sudo_redirect(socket)}
     end
   end
 
   def handle_event("revoke", %{"id" => id}, socket) do
-    case Accounts.revoke_invite(id) do
-      {:ok, invite} ->
-        socket =
-          socket
-          |> stream_delete(:invites, invite)
-          |> put_flash(:info, "Invite revoked.")
-
-        socket =
-          if socket.assigns.latest_invite_id == invite.id do
-            socket
-            |> assign(:latest_url, nil)
-            |> assign(:latest_email, nil)
-            |> assign(:latest_invite_id, nil)
-          else
-            socket
-          end
-
-        {:noreply, socket}
-
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Could not revoke invite.")}
+    if sudo?(socket) do
+      revoke_invite(socket, id)
+    else
+      {:noreply, require_sudo_redirect(socket)}
     end
   end
 
