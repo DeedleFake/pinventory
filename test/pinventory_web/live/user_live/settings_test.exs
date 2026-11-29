@@ -373,6 +373,7 @@ defmodule PinventoryWeb.UserLive.SettingsTest do
       lv
       |> element("#passkeys-section")
       |> render_hook("passkey_attestation", %{
+        challenge: options.challenge,
         credential: SoftAuthenticator.create(auth, options, opts)
       })
     end
@@ -414,6 +415,7 @@ defmodule PinventoryWeb.UserLive.SettingsTest do
         lv
         |> element("#passkeys-section")
         |> render_hook("passkey_attestation", %{
+          challenge: options.challenge,
           credential: SoftAuthenticator.create(SoftAuthenticator.new(), options)
         })
 
@@ -438,6 +440,7 @@ defmodule PinventoryWeb.UserLive.SettingsTest do
         lv
         |> element("#passkeys-section")
         |> render_hook("passkey_attestation", %{
+          challenge: options.challenge,
           credential: SoftAuthenticator.create(auth, options)
         })
 

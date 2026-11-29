@@ -3,6 +3,7 @@ defmodule PinventoryWeb.UserLive.Settings do
 
   alias Pinventory.Accounts
   alias Pinventory.Accounts.ApiToken
+  alias Pinventory.Accounts.Passkey.Ceremonies
   alias Pinventory.Audit
   alias PinventoryWeb.Passkey.Wire
   alias PinventoryWeb.UserAuth
@@ -163,7 +164,7 @@ defmodule PinventoryWeb.UserLive.Settings do
               id="add-passkey-button"
               type="button"
               phx-click="passkey_register"
-              disabled={@passkey_ceremony != nil}
+              disabled={@passkey_challenge != nil}
             >
               Add a passkey
             </.button>
@@ -631,7 +632,8 @@ defmodule PinventoryWeb.UserLive.Settings do
      |> assign(:activity_edits, [])
      |> assign(:passkeys, [])
      |> assign(:passkey_supported?, true)
-     |> assign(:passkey_ceremony, nil)
+     |> assign(:passkey_challenge, nil)
+     |> assign(:passkey_binding, session["passkey_binding"])
      |> assign(:api_tokens, [])
      |> assign(:api_token_form, api_token_form())
      |> assign(:latest_api_token, nil)
@@ -902,20 +904,23 @@ defmodule PinventoryWeb.UserLive.Settings do
     end
   end
 
-  # Passkey enrollment. Sudo is checked at start and finish; the challenge
-  # lives in this LiveView process.
+  # Passkey enrollment. Sudo is checked at start and finish. Passkey.Ceremonies
+  # holds the ceremony under this browser's binding, so a reconnect's new
+  # process can still finish the open prompt. @passkey_challenge is the one
+  # this page started; it disables the button.
   def handle_event("passkey_register", _params, socket) do
     user = socket.assigns.current_scope.user
 
     if sudo?(socket) do
-      if socket.assigns.passkey_ceremony != nil do
+      if socket.assigns.passkey_challenge != nil do
         {:noreply, socket}
       else
         {options, ceremony} = Accounts.begin_passkey_registration(user)
+        challenge = Ceremonies.put(socket.assigns.passkey_binding, ceremony)
 
         {:noreply,
          socket
-         |> assign(:passkey_ceremony, ceremony)
+         |> assign(:passkey_challenge, challenge)
          |> push_event("passkey:register", %{options: options})}
       end
     else
@@ -925,8 +930,8 @@ defmodule PinventoryWeb.UserLive.Settings do
 
   def handle_event("passkey_attestation", params, socket) do
     user = socket.assigns.current_scope.user
-    ceremony = socket.assigns.passkey_ceremony
-    socket = assign(socket, :passkey_ceremony, nil)
+    ceremony = Ceremonies.take(socket.assigns.passkey_binding, params["challenge"])
+    socket = assign(socket, :passkey_challenge, nil)
 
     with true <- sudo?(socket) || :sudo,
          %Accounts.Passkey.Ceremony{} <- ceremony,
@@ -948,12 +953,13 @@ defmodule PinventoryWeb.UserLive.Settings do
     end
   end
 
-  def handle_event("passkey_cancel", _params, socket) do
-    {:noreply, assign(socket, :passkey_ceremony, nil)}
+  def handle_event("passkey_cancel", params, socket) do
+    Ceremonies.take(socket.assigns.passkey_binding, params["challenge"])
+    {:noreply, assign(socket, :passkey_challenge, nil)}
   end
 
   def handle_event("passkey_unsupported", _params, socket) do
-    {:noreply, assign(socket, passkey_supported?: false, passkey_ceremony: nil)}
+    {:noreply, assign(socket, passkey_supported?: false, passkey_challenge: nil)}
   end
 
   def handle_event("revoke_passkey", %{"id" => id}, socket) do

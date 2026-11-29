@@ -124,6 +124,7 @@ defmodule PinventoryWeb.UserLive.LoginTest do
       lv
       |> element("#passkey-login")
       |> render_hook("passkey_assertion", %{
+        challenge: options.challenge,
         credential: SoftAuthenticator.get(auth, options, opts)
       })
     end
@@ -170,12 +171,17 @@ defmodule PinventoryWeb.UserLive.LoginTest do
       assert_push_event lv, "passkey:authenticate", %{options: options}
       credential = SoftAuthenticator.get(auth, options, sign_count: 0)
 
-      lv |> element("#passkey-login") |> render_hook("passkey_cancel", %{})
+      lv
+      |> element("#passkey-login")
+      |> render_hook("passkey_cancel", %{challenge: options.challenge})
 
       html =
         lv
         |> element("#passkey-login")
-        |> render_hook("passkey_assertion", %{credential: credential})
+        |> render_hook("passkey_assertion", %{
+          challenge: options.challenge,
+          credential: credential
+        })
 
       assert html =~ "Passkey sign-in failed"
     end
@@ -229,6 +235,7 @@ defmodule PinventoryWeb.UserLive.LoginTest do
       lv
       |> element("#passkey-login")
       |> render_hook("passkey_assertion", %{
+        challenge: options.challenge,
         credential: SoftAuthenticator.get(auth, options, user_handle: Ecto.UUID.dump!(user.id))
       })
 
@@ -278,7 +285,9 @@ defmodule PinventoryWeb.UserLive.LoginTest do
       lv |> element("#passkey-login-button") |> render_click()
       assert_push_event lv, "passkey:authenticate", %{options: options}
 
-      lv |> element("#passkey-login") |> render_hook("passkey_cancel", %{challenge: old.challenge})
+      lv
+      |> element("#passkey-login")
+      |> render_hook("passkey_cancel", %{challenge: old.challenge})
 
       lv
       |> element("#passkey-login")
