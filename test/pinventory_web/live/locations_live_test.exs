@@ -35,6 +35,18 @@ defmodule PinventoryWeb.LocationsLiveTest do
     assert has_element?(view, ~s(#location-new_name[value="Attic"]))
   end
 
+  test "picking a floor deleted without notice reloads the tabs", %{conn: conn} do
+    {:ok, [first | _]} = FloorPlans.create_floor_plan()
+    {:ok, second} = FloorPlans.add_floor()
+    {:ok, view, _html} = live(conn, ~p"/locations/#{first.id}")
+
+    Pinventory.Repo.delete!(second)
+    view |> element("#locations-floor-tab-#{second.id}") |> render_click()
+
+    refute has_element?(view, "#locations-floor-tab-#{second.id}")
+    assert has_element?(view, "#locations-floor-tab-#{first.id}.text-primary")
+  end
+
   test "locations and item counts changed elsewhere show without a reload", %{
     conn: conn,
     scope: scope
