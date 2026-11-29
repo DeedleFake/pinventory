@@ -460,6 +460,10 @@ defmodule PinventoryWeb.NamingConventionLive do
     end
   end
 
+  def handle_event(event, _params, %{assigns: %{stale: nil}} = socket)
+      when event in ~w(keep_my_edits load_latest),
+      do: {:noreply, socket}
+
   # The newer saved version becomes the base and the form keeps the user's
   # text, so Save writes it on top of that version.
   def handle_event("keep_my_edits", _params, socket) do
