@@ -181,7 +181,7 @@ for r in "${RUNS[@]}"; do
   [[ -n $ONLY ]] && expected=("${ONLY#*:}")
   result=$(run "$r" "$r" "${expected[@]}")
   case $result in
-    none) echo "PASS  $r: ${expected[*]}" ;;
+    none) echo "PASS  $r: ${expected[*]:-TypeOK only, every rule here is a known finding}" ;;
     tool-error) echo "TOOL ERROR, see $OUT/$r.out"; status=2 ;;
     *) echo "FAIL  $r:$result (counterexample: $OUT/$r.out)"; [[ $status == 0 ]] && status=1 ;;
   esac
