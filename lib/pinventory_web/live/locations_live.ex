@@ -418,6 +418,8 @@ defmodule PinventoryWeb.LocationsLive do
 
   @impl true
   def handle_event("select_floor", %{"id" => id}, socket) do
+    socket = reload_lists(socket)
+
     if Enum.any?(socket.assigns.floors, &(&1.id == id)) do
       {:noreply, push_patch(socket, to: locations_floor_path(id))}
     else

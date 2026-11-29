@@ -14,13 +14,7 @@ TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 # Rules the current code is known to break, as RUN:RULE. The check expects
 # each one to fail. Remove an entry once the code is fixed and the check
 # passes it.
-KNOWN_FINDINGS=(
-  locations:ViewNeverCrashes locations:CaughtUpViewMatchesStore
-  location:CaughtUpViewMatchesStore location:NoStaleRefusal
-  item:CaughtUpViewMatchesStore item:NoStaleRefusal
-  items:CaughtUpViewMatchesStore items:NoStaleRefusal
-  invites:CaughtUpViewMatchesStore invites:NoStaleRefusal
-)
+KNOWN_FINDINGS=()
 RULES=(ViewNeverCrashes CaughtUpViewMatchesStore NoStaleRefusal)
 RUNS=(locations location item items invites)
 
@@ -70,25 +64,25 @@ set_run locations '"pick"' \
   FALSE
 # location: the items here. open_delete_modal/1 refuses while :has_items?.
 set_run location '"block"' \
-  "$(anchor $LOCATION_LIVE 'subscribe\(\{:item\b')" \
+  "$(anchor $LOCATION_LIVE 'subscribe\((?:\{:item\b|:items\b)')" \
   TRUE \
   "$(anchor $LOCATION_LIVE 'defp open_delete_modal\((?:(?!\n  defp? ).)*?refresh_location_items')"
 # item: @locations, from Locations.list() at load. A save with stock at a
 # deleted location is refused by validate_locations_exist/3.
 set_run item '"pick"' \
-  "$(anchor $ITEM_LIVE 'subscribe\(\{?:locations?\b')" \
+  "$(anchor $ITEM_LIVE '(?:subscribe\(\{?:locations?\b|Locations\.subscribe\()')" \
   "$(anchor lib/pinventory/items.ex 'defp validate_locations_exist\(repo,')" \
   "$(anchor $ITEM_LIVE 'ItemLocation\{\}\} = changeset\} ->(?:(?!\n      \{:error).)*?Locations\.list\(')"
 # items: the location filter options, from mount/3.
 set_run items '"pick"' \
   "$(anchor $ITEMS_LIVE 'subscribe\(')" \
   TRUE \
-  "$(anchor $ITEMS_LIVE 'def handle_params\((?:(?!\n  def ).)*?location_options')"
+  "$(anchor $ITEMS_LIVE 'def handle_params\([^\n]*apply_params\(.*defp apply_params\((?:(?!\n  defp? ).)*?location_options')"
 # invites: the Users tab's pending invites stream, from load_tab(:users).
 set_run invites '"pick"' \
   "$(anchor $SETTINGS 'subscribe\([^)]*invite')" \
   "$(anchor $SETTINGS 'defp revoke_invite\((?:(?!\n  defp? ).)*?\{:error, _\} ->')" \
-  "$(anchor $SETTINGS 'defp revoke_invite\((?:(?!\n  defp? ).)*?\{:error, _\} ->[^\n]*\n[^\n]*stream\(socket, :invites')"
+  "$(anchor $SETTINGS 'defp revoke_invite\((?:(?!\n  defp? ).)*?\{:error, _\} ->[^\n]*\n[^\n]*(?:stream\(socket, :invites|load_tab\(:users\))')"
 FACTS=(Kind Subscribes ToleratesMissing RefreshOnRefusal)
 
 echo "code facts (model constants):"
