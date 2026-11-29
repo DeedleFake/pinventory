@@ -45,6 +45,19 @@ defmodule PinventoryWeb.UserAuthTest do
       assert get_session(conn, :to_be_removed)
     end
 
+    test "re-authenticating retires the previous session token", %{conn: conn, user: user} do
+      old_token = Accounts.generate_user_session_token(user)
+
+      conn =
+        conn
+        |> put_session(:user_token, old_token)
+        |> assign(:current_scope, Scope.for_user(user))
+        |> UserAuth.log_in_user(user)
+
+      assert Accounts.get_user_by_session_token(get_session(conn, :user_token))
+      refute Accounts.get_user_by_session_token(old_token)
+    end
+
     test "clears session when user does not match when re-authenticating", %{
       conn: conn,
       user: user
