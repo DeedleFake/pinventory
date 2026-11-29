@@ -15,17 +15,7 @@ TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 # Properties the current code is known to break, as RUN:PROPERTY. The check
 # expects each one to fail. Remove an entry once the code is fixed and the
 # check passes it.
-KNOWN_FINDINGS=(convention:NoFalseConflict convention:WarningsMatchSaved
-  item:NoLostUpdate location:NoLostUpdate location:PagesNeverCrash convention:PagesNeverCrash
-  stock:AgentCallsNeverCrash
-  guard-item:GuardMatchesUnsaved guard-item:LeavingWithUnsavedWarns
-  guard-location:LeavingWithUnsavedWarns guard-locations:LeavingWithUnsavedWarns
-  guard-convention:GuardMatchesUnsaved guard-convention:LeavingWithUnsavedWarns
-  focus-item:BrowserShowsServerText focus-item:SaveNeverHidesOthersChange
-  focus-location:BrowserShowsServerText focus-location:SaveNeverHidesOthersChange
-  focus-convention:BrowserShowsServerText focus-convention:SaveNeverHidesOthersChange
-  panel-item:PageNeverCrashes panel-convention:PageNeverCrashes
-  suggest-item:SuggestionsShowWhileFocused)
+KNOWN_FINDINGS=()
 
 STOCK_PROPERTIES=(NoLostUpdate StockNeverNegative AgentNeverStoresOverMax
   EditPageNeverStoresOverMax MoveKeepsTotal LocationDeleteKeepsStock
@@ -95,7 +85,7 @@ flag stock SaveChecksMax "$(anchor lib/pinventory/items/item_location.ex 'valida
 flag stock AdjustCapsAtMax "$(anchor lib/pinventory/items/draft_stock.ex 'def put\((?:(?!\n  def ).)*?max_quantity')"
 flag stock LocationDeleteChecksStock "$(anchor lib/pinventory/locations.ex 'def delete\((?:(?!\n  def ).)*?Multi\.run\(:empty\?, fn repo, _ ->\s*if location_has_items\?\(repo, location\.id\) do\s*\{:error, :location_has_items\}')"
 flag stock StaleReloadRaises "$(anchor $ITEM_LIVE '\{:error, :stale\} ->(?:(?!\n      \{:error).)*?Items\.get_item!\(')"
-splits=$(anchor $ITEM_LIVE 'defp reconcile\(socket, %Item\{\} = latest\) do(?:(?!\n  defp? ).)*?Enum\.split_with\(&section_dirty\?\(socket\.assigns, &1\)\)\s*reloads\s*\|> Enum\.reduce\(socket, &load_section\(&2, latest, &1\)\)')
+splits=$(anchor $ITEM_LIVE 'defp reconcile\(socket, %Item\{\} = latest\) do(?:(?!\n  defp? ).)*?Enum\.split_with\(&section_dirty\?\(socket\.assigns, &1\)\)\s*reloads\s*\|> Enum\.reduce\(socket, fn section, acc ->\s*acc \|> load_section\(latest, section\)')
 stock_dirty=$(anchor $ITEM_LIVE 'defp section_dirty\?\(assigns, :stock\),\s*do: assigns\.stock_total_mode != :clean')
 if [[ $splits == TRUE && $stock_dirty == TRUE ]]; then flag stock ReconcileKeepsEditedStock TRUE; else flag stock ReconcileKeepsEditedStock FALSE; fi
 
@@ -138,7 +128,7 @@ flag item DeleteToleratesMissing "$(anchor $ITEMS 'def delete_item\((?:(?!\n  de
 # against the item it fetches just before its write, unless it takes the
 # name the agent read.
 notes_checked=$(anchor $MCP 'def edit_notes\((?:(?!\n  def ).)*?Items\.update_item\(\s*session\.assigns\.scope,\s*%\{item \| notes: read_notes\},\s*%\{"notes" => notes\}')
-name_checked=$(anchor $MCP 'def rename_item\(%\{[^}]*"read_name"')
+name_checked=$(anchor $MCP 'def rename_item\(\s*%\{[^}]*"read_name"')
 [[ $name_checked == TRUE ]] && flag item CheckedAgentSections "{name}" || flag item CheckedAgentSections "{}"
 # A second keep or load click after the first: the item page keeps
 # :latest, so the second click finds it.
@@ -163,7 +153,7 @@ flag location CheckOnlyEdited TRUE   # one section
 flag location WritesOnlyEdited TRUE  # one section
 if [[ $(anchor $LOCATION_LIVE 'defp reconcile\(socket, latest\) do(?:(?!\n  defp? ).)*?latest\.name == location\.name ->') == TRUE ]]; then
   flag location ReconcileMode '"value"'; else flag location ReconcileMode '"revision"'; fi
-flag location ReconcileKeepsDirty "$(anchor $LOCATION_LIVE 'defp reconcile\(socket, latest\) do(?:(?!\n  defp? ).)*?not socket\.assigns\.name_dirty\? ->\s*show_location\(socket, latest\)\s*true ->\s*socket\s*\|> assign\(:latest, latest\)')"
+flag location ReconcileKeepsDirty "$(anchor $LOCATION_LIVE 'defp reconcile\(socket, latest\) do(?:(?!\n  defp? ).)*?not socket\.assigns\.name_dirty\? ->\s*socket\s*\|> show_location\(latest\)(?:(?!\n      true ->).)*?\n      true ->\s*socket\s*\|> assign\(:latest, latest\)')"
 flag location ReconcileClearsWarning "$(anchor $LOCATION_LIVE 'defp reconcile\(socket, latest\) do(?:(?!\n  defp? ).)*?latest\.name == location\.name ->\s*socket\s*\|> assign\(:latest, nil\)')"
 loc_nil=$(anchor $LOCATION_LIVE 'defp reconcile\(socket, nil\) do')
 loc_stale_get=$(anchor $LOCATION_LIVE '\{:error, :stale\} ->(?:(?!\n      \{:error).)*?reconcile\(Locations\.get\(')
@@ -171,12 +161,11 @@ flag location StaleNilSafe "$(both "$loc_nil" "$loc_stale_get")"
 flag location DeleteToleratesMissing "$(anchor $LOCATIONS 'def delete\((?:(?!\n  def ).)*?Multi\.delete\(:location, location, stale_error_field: :id\)')"
 # rename_location checks only against the location it fetches just before
 # its write, unless it takes the name the agent read.
-if [[ $(anchor $MCP 'def rename_location\(%\{[^}]*"read_name"') == TRUE ]]; then
+if [[ $(anchor $MCP 'def rename_location\(\s*%\{[^}]*"read_name"') == TRUE ]]; then
   flag location CheckedAgentSections "{name}"; else flag location CheckedAgentSections "{}"; fi
 # keep_my_edits and load_latest call show_location/2 on :latest, which
-# clears it, with no nil case for a second click.
-if [[ $(anchor $LOCATION_LIVE 'def handle_event\("load_latest", _params, socket\) do\s*\{:noreply, show_location\(socket, socket\.assigns\.latest\)\}') == TRUE ]]; then
-  flag location DuplicateClickSafe FALSE; else flag location DuplicateClickSafe TRUE; fi
+# clears it, so a second click needs the clause that ignores a nil :latest.
+flag location DuplicateClickSafe "$(anchor $LOCATION_LIVE 'def handle_event\(event, _params, %\{assigns: %\{latest: nil\}\} = socket\)\s*when event in ~w\(keep_my_edits load_latest\)')"
 
 # SectionSaves.tla, naming convention page.
 CONVENTION=lib/pinventory/naming_convention.ex
@@ -185,22 +174,24 @@ flag convention Sections "{text}"
 flag convention AgentSections "{text}" # edit_naming_convention
 flag convention AtomicSections "{}"
 flag convention Deletable FALSE
+text_check=$(anchor $CONVENTION 'Repo\.transaction\(fn ->\s*newest = current\(\)\s*base_version = Repo\.get_by\(Version, number: base\).*?base_version == nil or base_version\.text != newest\.text -> Repo\.rollback\(\{:stale, newest\}\)')
 rev_check=$(anchor $CONVENTION 'Repo\.transaction\(fn ->\s*newest = current\(\)\s*cond do\s*newest\.number != base -> Repo\.rollback\(\{:stale, newest\}\)')
-if [[ $rev_check == TRUE && $immediate == TRUE ]]; then flag convention CheckMode '"revision"'; else flag convention CheckMode '"none"'; fi
+if [[ $text_check == TRUE && $immediate == TRUE ]]; then flag convention CheckMode '"value"'
+elif [[ $rev_check == TRUE && $immediate == TRUE ]]; then flag convention CheckMode '"revision"'
+else flag convention CheckMode '"none"'; fi
 flag convention CheckOnlyEdited TRUE
 flag convention WritesOnlyEdited TRUE
-if [[ $(anchor $CONVENTION_LIVE 'defp reconcile\(socket, newest\) do\s*cond do\s*newest\.number == socket\.assigns\.base\.number ->') == TRUE ]]; then
-  flag convention ReconcileMode '"revision"'; else flag convention ReconcileMode '"value"'; fi
+if [[ $(anchor $CONVENTION_LIVE 'defp reconcile\(socket, newest\) do\s*cond do\s*newest\.text == socket\.assigns\.base\.text ->') == TRUE ]]; then
+  flag convention ReconcileMode '"value"'; else flag convention ReconcileMode '"revision"'; fi
 flag convention ReconcileKeepsDirty "$(anchor $CONVENTION_LIVE 'defp reconcile\(socket, newest\) do(?:(?!\n  defp? ).)*?socket\.assigns\.dirty\? ->\s*socket\s*\|> assign\(:stale, newest\)')"
-flag convention ReconcileClearsWarning FALSE # the unchanged branch returns the socket as it is
+flag convention ReconcileClearsWarning "$(anchor $CONVENTION_LIVE 'defp reconcile\(socket, newest\) do\s*cond do\s*newest\.text == socket\.assigns\.base\.text ->\s*socket\s*\|> assign\(:base, newest\)\s*\|> assign\(:stale, nil\)')"
 flag convention StaleNilSafe TRUE            # the convention is never deleted
 flag convention DeleteToleratesMissing TRUE
 if [[ $(anchor $MCP 'def edit_naming_convention\((?:(?!\n  def ).)*?NamingConvention\.save\(session\.assigns\.scope, version, text\)') == TRUE ]]; then
   flag convention CheckedAgentSections "{text}"; else flag convention CheckedAgentSections "{}"; fi
 # keep_my_edits assigns :stale to nil and load_latest calls show_version/2 on
-# it, with no nil case for a second click.
-if [[ $(anchor $CONVENTION_LIVE 'def handle_event\("load_latest", _params, socket\) do\s*\{:noreply, show_version\(socket, socket\.assigns\.stale\)\}') == TRUE ]]; then
-  flag convention DuplicateClickSafe FALSE; else flag convention DuplicateClickSafe TRUE; fi
+# it, so a second click needs the clause that ignores a nil :stale.
+flag convention DuplicateClickSafe "$(anchor $CONVENTION_LIVE 'def handle_event\(event, _params, %\{assigns: %\{stale: nil\}\} = socket\)\s*when event in ~w\(keep_my_edits load_latest\)')"
 
 # EditPageClient.tla: the browser side of each edit page.
 HOOK=assets/js/hooks/unsaved_changes.js
@@ -209,10 +200,12 @@ same_page=$(anchor $HOOK 'url\.search !== window\.location\.search')
 # The hook re-arms after a confirmed link that kept the page: updated() or a
 # page-loading-stop listener clearing allowNext.
 rearm=$(anchor $HOOK '(?:updated\(\) \{[^}]*allowNext = false|page-loading-stop)')
-back=$(anchor $HOOK 'popstate')
+# LiveView fires a cancelable phx:before-navigate with detail.pop for Back.
+back=$(anchor $HOOK 'addEventListener\("phx:before-navigate", this\.onBeforeNavigate\)')
+reload_listener=$(both "$(anchor assets/js/app.js 'addEventListener\("phx:reload-field", \(\{detail\}\) => reloadField\(document, detail\)\)')" "$(anchor assets/js/reload_field.js 'if \(field && field\.value === from\) field\.value = to')")
 invalid_dirty=$(anchor $ITEM_LIVE 'defp sync_dirty\((?:(?!\n  defp? ).)*?invalid_quantities')
-if [[ $(anchor $ITEM_LIVE 'def handle_event\("select_suggestion"(?:(?!\n  def ).)*?assign_dirty\(false\)') == TRUE ]]; then
-  suggestion_warns=FALSE; else suggestion_warns=TRUE; fi
+# select_suggestion asks the hook to confirm when stock or notes are unsaved.
+suggestion_warns=$(both "$(anchor $ITEM_LIVE 'def handle_event\("select_suggestion"(?:(?!\n  def ).)*?if section_dirty\?\(socket\.assigns, :stock\) or section_dirty\?\(socket\.assigns, :notes\) do\s*\{:noreply, push_event\(socket, "confirm-leave"')" "$(anchor $HOOK 'handleEvent\("confirm-leave"')")
 for pg in item location locations convention; do
   case $pg in
     item) f=$ITEM_LIVE ;; location) f=$LOCATION_LIVE ;; locations) f=$LOCATIONS_LIVE ;; convention) f=$CONVENTION_LIVE ;;
@@ -229,15 +222,17 @@ for pg in item location locations convention; do
   else flag $r HasSuggestions FALSE; flag $r SuggestionWarns TRUE; fi
   if [[ $pg != locations ]]; then
     flag focus-$pg Region '"focus"'
-    flag focus-$pg PatchesFocusedField "$(anchor $f 'phx-patch-focused')"
+    # reconcile/2 pushes reload-field and app.js swaps the value into a
+    # field still showing the old text.
+    flag focus-$pg PatchesFocusedField "$(both "$(anchor $f 'defp reconcile\((?:(?!\n  def ).)*?"reload-field"')" "$reload_listener")"
   fi
   if [[ $pg == item || $pg == convention ]]; then
     flag panel-$pg Region '"panel"'
-    flag panel-$pg HistoryNilSafe "$(anchor $f 'def handle_event\("compare_versions"(?:(?!\n  def ).)*?\bnil\b')"
+    flag panel-$pg HistoryNilSafe "$(anchor $f 'def handle_event\(event, _params, %\{assigns: %\{(?:note_)?history: nil\}\} = socket\)\s*when event in ~w\(compare_versions set_diff_view\)')"
   fi
 done
 flag suggest-item Region '"suggest"'
-flag suggest-item HideChecksRef "$(anchor $ITEM_LIVE 'def handle_info\(\{:hide_name_suggestions, ref\}')"
+flag suggest-item HideChecksRef "$(anchor $ITEM_LIVE 'def handle_info\(\s*\{:hide_name_suggestions, ref\},\s*%\{assigns: %\{hide_suggestions_ref: ref\}\} = socket')"
 # A run's unused EditPageClient constants are written as TRUE in its cfg.
 EPC_CONSTANTS=(HasInvalidInput InvalidInputMarksDirty QueryLinks SamePagePrompts RearmAfterStay
   BackWarns HasSuggestions SuggestionWarns PatchesFocusedField HistoryNilSafe HideChecksRef)

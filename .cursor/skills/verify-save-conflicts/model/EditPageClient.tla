@@ -38,7 +38,8 @@ CONSTANTS
     HasSuggestions,         \* the page has name suggestions that navigate
     SuggestionWarns,        \* picking one keeps the unsaved-changes warning
     \* -- focus --
-    PatchesFocusedField,    \* the field has phx-patch-focused
+    PatchesFocusedField,    \* a reload reaches a focused field the user
+                            \* left alone (reconcile/2 pushes reload-field)
     \* -- panel --
     HistoryNilSafe,         \* compare_versions and set_diff_view cope with a
                             \* closed panel
@@ -134,8 +135,8 @@ QueryLink(ok) ==
           ELSE UNCHANGED <<hDirty, allowNext>>
     /\ UNCHANGED <<typed, srvDirty, at, bad>>
 
-\* select_suggestion: assign_dirty(false), then push_navigate to the
-\* suggested item. typed stands for edits other than the name.
+\* select_suggestion navigates to the suggested item, asking first when
+\* SuggestionWarns. typed stands for edits other than the name.
 Suggestion ==
     /\ InGuard
     /\ at = "page" /\ HasSuggestions
@@ -173,8 +174,8 @@ OtherSave(v) ==
     /\ db' = v /\ w' = w + 1
     /\ UNCHANGED <<base, srv, br, brBase, focused, bad>>
 
-\* The LiveEdits notice: reconcile/2 reloads a clean field. The browser
-\* gets the new value unless the field is focused.
+\* The LiveEdits notice: reconcile/2 reloads a clean field. LiveView does
+\* not patch a focused field, so only reload-field can update it.
 Notice ==
     /\ InFocus
     /\ db # base /\ srv = base
