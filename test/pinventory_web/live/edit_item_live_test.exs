@@ -1263,6 +1263,69 @@ defmodule PinventoryWeb.EditItemLiveTest do
     assert has_element?(view, ~s(#quantity-#{location_id}[value="#{quantity}"]))
   end
 
+  describe "when locations change elsewhere" do
+    setup %{scope: scope} do
+      {:ok, garage} = Locations.create(scope, %{name: "Garage"})
+      {:ok, item} = Items.create_item(scope, %{name: "Milk"}, %{garage.id => 1})
+      %{garage: garage, item: item}
+    end
+
+    test "a new location gets a row, and typed quantities stay", %{
+      conn: conn,
+      scope: scope,
+      garage: garage,
+      item: item
+    } do
+      {:ok, view, _html} = live(conn, ~p"/item/#{item}")
+      set_quantity(view, garage.id, 3)
+
+      {:ok, shed} = Locations.create(scope, %{name: "Shed"})
+
+      assert has_element?(view, "#location-row-#{shed.id}", "Shed")
+      assert has_element?(view, ~s(#quantity-#{garage.id}[value="3"]))
+      set_quantity(view, shed.id, 2)
+      view |> form("#item-form") |> render_submit()
+
+      assert Items.stock_map(Items.get_item!(item.id)) == %{garage.id => 3, shed.id => 2}
+    end
+
+    test "a deleted location loses its row and says its quantity was dropped", %{
+      conn: conn,
+      scope: scope,
+      garage: garage,
+      item: item
+    } do
+      {:ok, shed} = Locations.create(scope, %{name: "Shed"})
+      {:ok, view, _html} = live(conn, ~p"/item/#{item}")
+      set_quantity(view, shed.id, 2)
+
+      {:ok, _} = Locations.delete(scope, shed)
+
+      refute has_element?(view, "#location-row-#{shed.id}")
+      assert render(view) =~ "Shed was deleted, so the quantity you typed there was dropped."
+      set_quantity(view, garage.id, 4)
+      view |> form("#item-form") |> render_submit()
+
+      assert Items.stock_map(Items.get_item!(item.id)) == %{garage.id => 4}
+    end
+
+    test "a save refused for a vanished location reloads the locations", %{
+      conn: conn,
+      scope: scope,
+      item: item
+    } do
+      {:ok, shed} = Locations.create(scope, %{name: "Shed"})
+      {:ok, view, _html} = live(conn, ~p"/item/#{item}")
+      set_quantity(view, shed.id, 2)
+
+      Pinventory.Repo.delete!(shed)
+      view |> form("#item-form") |> render_submit()
+
+      refute has_element?(view, "#location-row-#{shed.id}")
+      assert Items.stock_map(Items.get_item!(item.id)) == Items.stock_map(item)
+    end
+  end
+
   defp set_quantity(view, location_id, quantity) do
     view
     |> element("#quantity-#{location_id}")
