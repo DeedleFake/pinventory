@@ -488,6 +488,23 @@ defmodule PinventoryWeb.EditItemLiveTest do
     assert has_element?(view, "#item-save:disabled")
   end
 
+  test "a quantity typo alone counts as unsaved", %{conn: conn, scope: scope} do
+    {:ok, garage} = Locations.create(scope, %{name: "Garage"})
+    {:ok, item} = Items.create_item(scope, %{name: "Towels"}, %{garage.id => 5})
+
+    {:ok, view, _html} = live(conn, ~p"/item/#{item.id}")
+
+    set_quantity(view, garage.id, "3x")
+
+    assert_push_event(view, "unsaved-changes", %{dirty: true})
+    assert has_element?(view, ~s(#item-page[data-dirty="true"]))
+
+    set_quantity(view, garage.id, 5)
+
+    assert_push_event(view, "unsaved-changes", %{dirty: false})
+    assert has_element?(view, ~s(#item-page[data-dirty="false"]))
+  end
+
   test "highlights an unsaved name change on edit", %{conn: conn, scope: scope} do
     {:ok, garage} = Locations.create(scope, %{name: "Garage"})
     {:ok, item} = Items.create_item(scope, %{name: "Level"}, %{garage.id => 1})
