@@ -57,11 +57,11 @@ SETTINGS=lib/pinventory_web/live/user_live/settings.ex
 declare -A F
 set_run() { F[$1:Kind]=$2; F[$1:Subscribes]=$3; F[$1:ToleratesMissing]=$4; F[$1:RefreshOnRefusal]=$5; }
 
-# locations: the floor tabs. select_floor ends in FloorPlans.get_floor!/1.
+# locations: the floor tabs. select_floor reloads them before it patches.
 set_run locations '"pick"' \
   "$(anchor $LOCATIONS_LIVE '(?:PubSub|LiveEdits)\.subscribe\(')" \
   "$(neg "$(anchor $LOCATIONS_LIVE 'FloorPlans\.get_floor!\(')")" \
-  FALSE
+  "$(anchor $LOCATIONS_LIVE 'def handle_event\("select_floor"(?:(?!\n  def ).)*?reload_lists\(')"
 # location: the items here. open_delete_modal/1 refuses while :has_items?.
 set_run location '"block"' \
   "$(anchor $LOCATION_LIVE 'subscribe\((?:\{:item\b|:items\b)')" \
@@ -73,7 +73,7 @@ set_run item '"pick"' \
   "$(anchor $ITEM_LIVE '(?:subscribe\(\{?:locations?\b|Locations\.subscribe\()')" \
   "$(anchor lib/pinventory/items.ex 'defp validate_locations_exist\(repo,')" \
   "$(anchor $ITEM_LIVE 'ItemLocation\{\}\} = changeset\} ->(?:(?!\n      \{:error).)*?Locations\.list\(')"
-# items: the location filter options, from mount/3.
+# items: the location filter options, from apply_params/2.
 set_run items '"pick"' \
   "$(anchor $ITEMS_LIVE 'subscribe\(')" \
   TRUE \
