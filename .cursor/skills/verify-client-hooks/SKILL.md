@@ -1,6 +1,6 @@
 ---
 name: verify-client-hooks
-description: Model-check Pinventory's browser-side state machines (FloorPlanCanvas Space panning and drawing drafts, FloorRailSort drag reordering, PlacementListHover and PlacementCanvasHover highlights, the convention page's .ScrollSync hook, Settings' .ClipboardCopy hook, the theme script across tabs, and the service worker's caches), using a TLA+ model whose guard settings are read from the code. Use when a change touches assets/js/hooks/floor_plan_canvas.js, floor_rail_sort.js, placement_list_hover.js, the colocated .ScrollSync or .ClipboardCopy hooks, the theme script in root.html.heex, priv/static/sw.js, the floor rail markup, or the wall_gapped handler, or when running /verify-client-hooks.
+description: Model-check Pinventory's browser-side state machines (FloorPlanCanvas Space panning and drawing drafts, FloorRailSort drag reordering, PlacementListHover and PlacementCanvasHover highlights, the convention page's .ScrollSync hook, Settings' ClipboardCopy hook, the theme script across tabs, and the service worker's caches), using a TLA+ model whose guard settings are read from the code. Use when a change touches assets/js/hooks/floor_plan_canvas.js, floor_rail_sort.js, placement_list_hover.js, the colocated .ScrollSync hook, assets/js/hooks/clipboard_copy.js, the theme script in root.html.heex, priv/static/sw.js, the floor rail markup, or the wall_gapped handler, or when running /verify-client-hooks.
 ---
 
 # Verify client hooks
@@ -31,7 +31,7 @@ There is one run per machine, picked by the model's `Region` constant:
 - `rail`: `FloorRailSort`'s drag order against the server's floor order.
 - `hover`: the `.is-list-hover` highlight that `PlacementListHover` and `PlacementCanvasHover` add by hand.
 - `scroll`: the `.ScrollSync` hook's scroll and input listeners on `/naming-convention`.
-- `copy`: the `.ClipboardCopy` hook's "Copied" state and reset timer in Settings.
+- `copy`: the `ClipboardCopy` hook's "Copied" state and reset timer in Settings.
 - `theme`: the theme script in `root.html.heex`, with two tabs open.
 - `sw`: `priv/static/sw.js` across a deploy that bumps `VERSION`.
 
@@ -72,7 +72,7 @@ The script prints `code facts` first. Each is a model constant read from the cod
 | `DragFollowsPatch` | an `updated()` in `floor_rail_sort.js`. FALSE today |
 | `UpdateReapplies` | an `updated()` in `placement_list_hover.js` that calls `setListHover` or `setCanvasHover`. FALSE today |
 | `ListenersInsideHook` | `convention-text` and `convention-preview` after `phx-hook=".ScrollSync"` and before the next hook, or a `removeEventListener("scroll"` in its `destroyed()` |
-| `CopyChecksDestroyed` | a `this.destroyed` or `isConnected` check in `.ClipboardCopy`'s `copy()`. FALSE today |
+| `CopyChecksDestroyed` | a `this.destroyed` or `isConnected` check in `clipboard_copy.js`'s `copy()`. FALSE today |
 | `StorageListener` | a `storage` listener for `phx:theme` that calls `setTheme` |
 | `NavigateNetworkFirst` | `sw.js` answering `request.mode === "navigate"` with `fetch(request).catch(...)` |
 | `ActivateDeletesOld` | `sw.js`'s `activate` deleting caches whose name is not `CACHE` |
@@ -138,6 +138,6 @@ Move the sync commit forward only after you confirm, at the new commit, that the
 - `assets/js/hooks/placement_list_hover.js`: `PlacementListHover`, `PlacementCanvasHover`
 - `lib/pinventory_web/live/floor_plan_live.ex`: the floor rail markup, `handle_event/3` for `wall_gapped` and `reorder_floors`
 - `lib/pinventory_web/live/naming_convention_live.ex`: the `.ScrollSync` hook and the `convention-panes` markup
-- `lib/pinventory_web/live/user_live/settings.ex`: the `.ClipboardCopy` hook
+- `assets/js/hooks/clipboard_copy.js`: `copy`, `show`, `destroyed`
 - `lib/pinventory_web/components/layouts/root.html.heex`: the theme script
 - `priv/static/sw.js`: `install`, `activate`, `fetch`

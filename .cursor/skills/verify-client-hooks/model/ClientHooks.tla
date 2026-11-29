@@ -9,7 +9,7 @@
 (*   "rail":   FloorRailSort drag order against the server's order        *)
 (*   "hover":  PlacementListHover / PlacementCanvasHover highlight        *)
 (*   "scroll": the .ScrollSync hook's listeners on the convention page    *)
-(*   "copy":   the .ClipboardCopy hook's reset timer in Settings          *)
+(*   "copy":   the ClipboardCopy hook's reset timer in Settings           *)
 (*   "theme":  the theme script in root.html.heex, across two tabs        *)
 (*   "sw":     priv/static/sw.js caches across a deploy                   *)
 (*                                                                         *)

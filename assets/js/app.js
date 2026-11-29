@@ -24,6 +24,7 @@ import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/pinventory"
 import topbar from "../vendor/topbar"
+import ClipboardCopy from "./hooks/clipboard_copy"
 import Passkey from "./hooks/passkey"
 import UnsavedChanges from "./hooks/unsaved_changes"
 import FloorPlanCanvas from "./hooks/floor_plan_canvas"
@@ -35,7 +36,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, Passkey, UnsavedChanges, FloorPlanCanvas, FloorRailSort, PlacementListHover, PlacementCanvasHover},
+  hooks: {...colocatedHooks, ClipboardCopy, Passkey, UnsavedChanges, FloorPlanCanvas, FloorRailSort, PlacementListHover, PlacementCanvasHover},
   dom: {onBeforeElUpdated: keepHoverClasses},
 })
 

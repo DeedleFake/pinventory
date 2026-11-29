@@ -65,7 +65,7 @@ RAIL=assets/js/hooks/floor_rail_sort.js
 HOVER=assets/js/hooks/placement_list_hover.js
 FLOOR_LIVE=lib/pinventory_web/live/floor_plan_live.ex
 CONVENTION=lib/pinventory_web/live/naming_convention_live.ex
-SETTINGS=lib/pinventory_web/live/user_live/settings.ex
+COPY=assets/js/hooks/clipboard_copy.js
 ROOT_LAYOUT=lib/pinventory_web/components/layouts/root.html.heex
 SW=priv/static/sw.js
 declare -A F
@@ -87,7 +87,7 @@ F[ListenersInsideHook]=$(either \
   "$(anchor $CONVENTION 'phx-hook="\.ScrollSync"(?:(?!phx-hook=|<\/script>).)*?id="convention-text"(?:(?!phx-hook=|<\/script>).)*?id="convention-preview"')" \
   "$(anchor $CONVENTION 'name="\.ScrollSync"(?:(?!<\/script>).)*?destroyed\(\)\s*\{(?:(?!\n          \},).)*?removeEventListener\("scroll"')")
 # copy: copy() awaits the clipboard and then calls show() unconditionally.
-F[CopyChecksDestroyed]=$(anchor $SETTINGS 'async copy\(value\)\s*\{(?:(?!\n          \},).)*?(?:this\.destroyed|isConnected)')
+F[CopyChecksDestroyed]=$(anchor $COPY 'async copy\(value\)\s*\{(?:(?!\n  \},).)*?(?:this\.destroyed|isConnected)')
 # theme: other tabs follow through the storage event.
 F[StorageListener]=$(anchor $ROOT_LAYOUT 'addEventListener\("storage",[^\n]*phx:theme[^\n]*setTheme')
 # sw: navigations try the network and fall back to /offline.html.

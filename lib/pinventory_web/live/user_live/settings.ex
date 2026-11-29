@@ -563,39 +563,6 @@ defmodule PinventoryWeb.UserLive.Settings do
           </div>
         </div>
       </div>
-
-      <script :type={Phoenix.LiveView.ColocatedHook} name=".ClipboardCopy">
-        const RESET_MS = 2000
-        const ANNOUNCEMENTS = { idle: "", copied: "Copied to clipboard", failed: "Copy failed" }
-
-        export default {
-          mounted() {
-            this.el.addEventListener("click", (e) => {
-              e.preventDefault()
-              this.copy(this.el.dataset.copy)
-            })
-          },
-          async copy(value) {
-            try {
-              await navigator.clipboard.writeText(value)
-              this.show("copied")
-            } catch {
-              this.show("failed")
-            }
-          },
-          show(state) {
-            clearTimeout(this.resetTimer)
-            this.el.dataset.state = state
-            this.el.querySelector("[aria-live]").textContent = ANNOUNCEMENTS[state]
-            if (state !== "idle") {
-              this.resetTimer = setTimeout(() => this.show("idle"), RESET_MS)
-            }
-          },
-          destroyed() {
-            clearTimeout(this.resetTimer)
-          }
-        }
-      </script>
     </Layouts.app>
     """
   end
@@ -812,7 +779,7 @@ defmodule PinventoryWeb.UserLive.Settings do
         "data-[state=copied]:btn-success data-[state=failed]:btn-error",
         @class
       ]}
-      phx-hook=".ClipboardCopy"
+      phx-hook="ClipboardCopy"
       phx-mounted={JS.ignore_attributes(["data-state"])}
       data-copy={@value}
       data-state="idle"
