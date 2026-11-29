@@ -145,26 +145,31 @@ defmodule PinventoryWeb.MCPRouter do
 
   @description """
   Rename one existing item. Name it the way get_naming_convention says. Names must be unique and at least 2 characters. Notes and stock stay as they are.
+  Also send read_name: the item's name exactly as list_items returned it. If someone renamed it since, nothing is changed.
   Use the id from list_items. Returns the item like list_items does.
   """
   tool :rename_item, idempotent: true, destructive: false do
     field :item_id, :string, required: true, description: "Item id from list_items."
     field :name, :string, required: true, description: "The new name."
+
+    field :read_name, :string,
+      required: true,
+      description: "The item's name exactly as list_items returned it."
   end
 
-  def rename_item(%{"item_id" => item_id, "name" => name}, session) do
+  def rename_item(%{"item_id" => item_id, "name" => name, "read_name" => read_name}, session) do
     with {:ok, item} <- fetch(item_id, &Items.get_item/1),
          {:ok, item} <-
            Items.update_item(
              session.assigns.scope,
-             item,
+             %{item | name: read_name},
              %{"name" => name},
              Items.stock_map(item)
            ) do
       {:reply, Tool.structured(%{item: stock_item_json(item)}), session}
     else
       :error -> {:reply, Tool.error(error_message(:item_not_found, nil)), session}
-      {:error, :stale} -> {:reply, Tool.error(error_message(:stale, nil)), session}
+      {:error, :stale} -> {:reply, Tool.error(error_message(:item_name_stale, nil)), session}
       {:error, changeset} -> {:reply, Tool.error(changeset_message(changeset)), session}
     end
   end
@@ -204,16 +209,27 @@ defmodule PinventoryWeb.MCPRouter do
 
   @description """
   Rename one existing location. Names must be unique. Its items and stock stay as they are.
+  Also send read_name: the location's name exactly as list_locations returned it. If someone renamed it since, nothing is changed.
   Use the id from list_locations. Returns the location's id, name, and page url.
   """
   tool :rename_location, idempotent: true, destructive: false do
     field :location_id, :string, required: true, description: "Location id from list_locations."
     field :name, :string, required: true, description: "The new name."
+
+    field :read_name, :string,
+      required: true,
+      description: "The location's name exactly as list_locations returned it."
   end
 
-  def rename_location(%{"location_id" => location_id, "name" => name}, session) do
+  def rename_location(
+        %{"location_id" => location_id, "name" => name, "read_name" => read_name},
+        session
+      ) do
     with {:ok, location} <- fetch(location_id, &Locations.get/1),
-         {:ok, location} <- Locations.update(session.assigns.scope, location, %{"name" => name}) do
+         {:ok, location} <-
+           Locations.update(session.assigns.scope, %{location | name: read_name}, %{
+             "name" => name
+           }) do
       {:reply,
        Tool.structured(%{
          location: %{
@@ -347,8 +363,10 @@ defmodule PinventoryWeb.MCPRouter do
   defp error_message(:location_not_found, _),
     do: "No location has that id. Call list_locations for ids."
 
-  defp error_message(:stale, _),
-    do: "The item changed while renaming it. Nothing was changed. Try again."
+  defp error_message(:item_name_stale, _),
+    do:
+      "The name changed since you read it. Nothing was changed. " <>
+        "Call list_items again and ask the user whether to rename it."
 
   defp error_message(:notes_stale, _),
     do:
@@ -359,7 +377,9 @@ defmodule PinventoryWeb.MCPRouter do
     do: "notes is the same as read_notes, so there is nothing to change."
 
   defp error_message(:location_stale, _),
-    do: "The location changed while renaming it. Nothing was changed. Try again."
+    do:
+      "The name changed since you read it. Nothing was changed. " <>
+        "Call list_locations again and ask the user whether to rename it."
 
   defp error_message(:same_location, _), do: "The from and to locations are the same."
 

@@ -288,7 +288,11 @@ defmodule PinventoryWeb.MCPRouterTest do
       before = Items.get_item!(batteries.id)
 
       %{"item" => item} =
-        call(secret, "rename_item", %{item_id: batteries.id, name: "AA batteries (Eneloop)"})[
+        call(secret, "rename_item", %{
+          item_id: batteries.id,
+          name: "AA batteries (Eneloop)",
+          read_name: "AA batteries"
+        })[
           "structuredContent"
         ]
 
@@ -348,13 +352,13 @@ defmodule PinventoryWeb.MCPRouterTest do
       before = event_count()
 
       for {args, message} <- [
-            {%{item_id: Ecto.UUID.generate(), name: "Batteries"},
+            {%{item_id: Ecto.UUID.generate(), name: "Batteries", read_name: "AA batteries"},
              "No item has that id. Call list_items for ids."},
-            {%{item_id: "batteries", name: "Batteries"},
+            {%{item_id: "batteries", name: "Batteries", read_name: "AA batteries"},
              "No item has that id. Call list_items for ids."},
-            {%{item_id: batteries.id, name: "Paper towels"},
+            {%{item_id: batteries.id, name: "Paper towels", read_name: "AA batteries"},
              "Nothing was changed: name has already been taken."},
-            {%{item_id: batteries.id, name: "A"},
+            {%{item_id: batteries.id, name: "A", read_name: "AA batteries"},
              "Nothing was changed: name should be at least 2 character(s)."}
           ] do
         result = call(secret, "rename_item", args)
@@ -518,7 +522,11 @@ defmodule PinventoryWeb.MCPRouterTest do
       towels: towels
     } do
       assert %{"location" => %{"id" => id, "name" => "Shed", "url" => url}} =
-               call(secret, "rename_location", %{location_id: garage.id, name: " Shed "})[
+               call(secret, "rename_location", %{
+                 location_id: garage.id,
+                 name: " Shed ",
+                 read_name: "Garage"
+               })[
                  "structuredContent"
                ]
 
@@ -573,13 +581,14 @@ defmodule PinventoryWeb.MCPRouterTest do
       before = event_count()
 
       for {args, message} <- [
-            {%{location_id: Ecto.UUID.generate(), name: "Shed"},
+            {%{location_id: Ecto.UUID.generate(), name: "Shed", read_name: "Garage"},
              "No location has that id. Call list_locations for ids."},
-            {%{location_id: "garage", name: "Shed"},
+            {%{location_id: "garage", name: "Shed", read_name: "Garage"},
              "No location has that id. Call list_locations for ids."},
-            {%{location_id: garage.id, name: "Kitchen drawer"},
+            {%{location_id: garage.id, name: "Kitchen drawer", read_name: "Garage"},
              "Nothing was changed: name has already been taken."},
-            {%{location_id: garage.id, name: "  "}, "Nothing was changed: name can't be blank."}
+            {%{location_id: garage.id, name: "  ", read_name: "Garage"},
+             "Nothing was changed: name can't be blank."}
           ] do
         result = call(secret, "rename_location", args)
         assert result["isError"]

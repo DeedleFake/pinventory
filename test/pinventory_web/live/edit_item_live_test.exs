@@ -1089,7 +1089,7 @@ defmodule PinventoryWeb.EditItemLiveTest do
       {:ok, mine, _html} = live(conn, ~p"/item/#{item}")
       set_quantity(mine, garage.id, 4)
 
-      mcp_call(secret, "rename_item", %{item_id: item.id, name: "Oat milk"})
+      mcp_call(secret, "rename_item", %{item_id: item.id, name: "Oat milk", read_name: item.name})
       assert has_element?(mine, ~s(#item_name[value="Oat milk"]))
 
       mcp_call(secret, "change_stock", %{item_id: item.id, location_id: garage.id, add: 2})
