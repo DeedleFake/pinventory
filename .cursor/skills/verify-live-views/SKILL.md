@@ -95,11 +95,11 @@ When a rule fails:
 
 ## Findings
 
-- `invites:PanelOffersOnlyPending`. The Users tab is open (`load_tab(:users)`). The admin clicks Generate invite, and `generate_invite/2` sets `:latest_url` and `:latest_invite_id` to invite B. Another tab revokes B, the invitee registers with it, or it expires. `Accounts` broadcasts `:invites` (or the `{:invite_expired, ref}` timer fires), and `reload_users_tab/1` calls `load_tab(:users)`, which re-streams the invites without B but leaves `:latest_url` alone. The panel keeps offering B's dead link with "Copy". Only a revoke from this tab clears it.
+None. Every run passes every rule.
 
 ## Coverage
 
-Sync commit: `d89e9e4c7512193a8c9310b105cecd3311beae2b`
+Sync commit: `c843ddcf681e1f3da777819f0f41b6159fbfaa2d`
 
 Move the sync commit forward only after you confirm, at the new commit, that the model and the code facts still describe the code below. The script lists covered files changed since the sync commit.
 
@@ -107,7 +107,7 @@ Move the sync commit forward only after you confirm, at the new commit, that the
 - `lib/pinventory_web/live/location_live.ex`: `mount/3`, `handle_params/3`, the `LiveEdits` subscriptions and `handle_info/2`, `open_delete_modal/1`, `delete_blocked?/1`, `refresh_location_items/1`, `confirm_delete`
 - `lib/pinventory_web/live/edit_item_live.ex`: `mount/3`, `load_item/2` (`Locations.list()`), the `save` handler's error branches, `handle_info/2` for `:locations_changed`, `reload_locations/2`
 - `lib/pinventory_web/live/items_live.ex`: `mount/3`, `handle_params/3`, `handle_info/2`, `apply_params/2`
-- `lib/pinventory_web/live/user_live/settings.ex`: `mount/3`, `load_tab(:users)`, `schedule_invite_expiry/2`, `reload_users_tab/1`, `handle_info/2`, `handle_event/3` for `revoke`, `revoke_invite/2`
+- `lib/pinventory_web/live/user_live/settings.ex`: `mount/3`, `load_tab(:users)`, `keep_latest_invite_if_pending/2`, `schedule_invite_expiry/2`, `reload_users_tab/1`, `handle_info/2`, `handle_event/3` for `generate` and `revoke`, `generate_invite/2`, `revoke_invite/2`
 - `lib/pinventory/items.ex`: `validate_locations_exist/3`
 - `lib/pinventory/accounts.ex`: `create_invite/2`, `revoke_invite/1`, `register_user_with_invite/2`, `list_pending_invites/0`
 - `lib/pinventory/live_edits.ex`: the `:items` and `:invites` subjects

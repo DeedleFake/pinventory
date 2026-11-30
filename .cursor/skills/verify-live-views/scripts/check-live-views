@@ -14,7 +14,7 @@ TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 # Rules the current code is known to break, as RUN:RULE. The check expects
 # each one to fail. Remove an entry once the code is fixed and the check
 # passes it.
-KNOWN_FINDINGS=(invites:PanelOffersOnlyPending)
+KNOWN_FINDINGS=()
 RULES=(ViewNeverCrashes CaughtUpViewMatchesStore NoStaleRefusal PanelOffersOnlyPending)
 RUNS=(locations location item items invites)
 
