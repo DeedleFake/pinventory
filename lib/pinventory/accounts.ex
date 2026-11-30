@@ -488,6 +488,15 @@ defmodule Pinventory.Accounts do
     :ok
   end
 
+  @doc """
+  Deletes every token row past its validity. `Accounts.TokenSweeper` calls
+  this periodically.
+  """
+  def delete_expired_user_tokens do
+    {count, _} = Repo.delete_all(UserToken.expired_query())
+    count
+  end
+
   ## Passkeys
 
   @doc """

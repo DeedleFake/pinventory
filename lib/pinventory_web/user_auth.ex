@@ -30,10 +30,17 @@ defmodule PinventoryWeb.UserAuth do
   Logs the user in.
 
   Redirects to the session's `:user_return_to` path
-  or falls back to the `signed_in_path/1`.
+  or falls back to the `signed_in_path/1`. Deletes the session token the
+  browser had before, if any.
   """
   def log_in_user(conn, user, params \\ %{}) do
     user_return_to = get_session(conn, :user_return_to)
+
+    # A sudo reauth keeps the session but not its token, so a copy of the
+    # old token stops working.
+    if old_token = get_session(conn, :user_token) do
+      Accounts.delete_user_session_token(old_token)
+    end
 
     conn
     |> create_or_extend_session(user, params)

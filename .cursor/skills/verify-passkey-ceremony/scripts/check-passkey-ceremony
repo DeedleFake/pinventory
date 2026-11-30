@@ -17,10 +17,7 @@ TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 # Rules the current code is known to break, as RUN:RULE. The check expects
 # each one to fail. Remove an entry once the code is fixed and the check
 # passes it.
-KNOWN_FINDINGS=(login:CompletedPromptWorks reauth:CompletedPromptWorks register:CompletedPromptWorks
-  login:PromptSurvivesReconnect reauth:PromptSurvivesReconnect register:PromptSurvivesReconnect
-  register:ButtonNeverStuck
-  sudo:MutationsOnlyInSudo sessions:ReauthRetiresOld sessions:ExpiredRowsGoAway)
+KNOWN_FINDINGS=()
 
 # What each run checks.
 RULES_login=(CeremonyUsedOnce TokenWorksOnce TokenStaysInBrowser CompletedPromptWorks PromptSurvivesReconnect ButtonNeverStuck)
@@ -78,9 +75,9 @@ CONTROLLER=lib/pinventory_web/controllers/user_session_controller.ex
 
 page_facts() { # page_facts FILE START_EVENT RESPONSE_EVENT
   local f=$1 start=$2 resp=$3
-  StartIgnoredWhilePending=$(fn_has "$f" "def handle_event(\"$start\"" 'passkey_ceremony\s*(?:!=|==)\s*nil|%Accounts\.Passkey\.Ceremony\{\}\s*=\s*socket\.assigns\.passkey_ceremony')
-  ConsumesCeremony=$(fn_has "$f" "def handle_event(\"$resp\"" 'ceremony = socket\.assigns\.passkey_ceremony\s*socket = assign\(socket, :passkey_ceremony, nil\)\s*with ')
-  CancelClears=$(fn_has "$f" 'def handle_event("passkey_cancel"' '\{:noreply, assign\(socket, :passkey_ceremony, nil\)\}')
+  StartIgnoredWhilePending=$(fn_has "$f" "def handle_event(\"$start\"" 'passkey_challenge\s*(?:!=|==)\s*nil')
+  ConsumesCeremony=$(fn_has "$f" "def handle_event(\"$resp\"" 'ceremony = Ceremonies\.take\([^)]*\)\s*socket = assign\(socket, :passkey_challenge, nil\)\s*with ')
+  CancelClears=$(fn_has "$f" 'def handle_event("passkey_cancel"' 'Ceremonies\.take\(socket\.assigns\.passkey_binding, params\["challenge"\]\)\s*\{:noreply, assign\(socket, :passkey_challenge, nil\)\}')
 }
 
 binds_begin=$(anchor $LOGIN 'if socket\.assigns\.reauth\?, do: \[user: socket\.assigns\.current_scope\.user\]')
@@ -93,12 +90,18 @@ posts_binding=$(anchor $CONTROLLER 'consume_passkey_login_token\(token, get_sess
 TokenBound=$(both "$hash_binds" "$posts_binding")
 SudoAtStart=$(fn_has $SETTINGS 'def handle_event("passkey_register"' '^\s*def handle_event\("passkey_register", _params, socket\) do\s*user = [^\n]*\n\s*if sudo\?\(socket\) do')
 SudoAtFinish=$(fn_has $SETTINGS 'def handle_event("passkey_attestation"' 'with true <- sudo\?\(socket\) \|\| :sudo,')
-# Both pages keep the ceremony only in socket assigns, so a reconnect's new
-# process starts without it, unless mount/3 reads it back from the session.
-ReconnectKeepsCeremony=$(both "$(anchor $LOGIN 'get_session\([^)]*passkey_ceremony|session\["passkey_ceremony"\]')" "$(anchor $SETTINGS 'get_session\([^)]*passkey_ceremony|session\["passkey_ceremony"\]')")
-TabSwitchClearsCeremony=$(anchor $SETTINGS '(?:defp load_tab|def handle_params)\((?:(?!\n  defp? ).)*?:passkey_ceremony, nil')
+# Both pages put the ceremony in Passkey.Ceremonies and take it by the
+# challenge the event names, and the hook names it in every response and
+# cancel.
+store_login=$(both "$(anchor $LOGIN 'Ceremonies\.put\(socket\.assigns\.passkey_binding, ceremony\)')" \
+  "$(fn_has $LOGIN 'def handle_event("passkey_assertion", %{"challenge" => challenge' 'Ceremonies\.take\(socket\.assigns\.passkey_binding, challenge\)')")
+store_settings=$(both "$(anchor $SETTINGS 'Ceremonies\.put\(socket\.assigns\.passkey_binding, ceremony\)')" \
+  "$(fn_has $SETTINGS 'def handle_event("passkey_attestation"' 'Ceremonies\.take\(socket\.assigns\.passkey_binding, params\["challenge"\]\)')")
+hook_names=$(anchor assets/js/hooks/passkey.js '(?:pushEvent\("passkey_(?:attestation|assertion|cancel)", \{challenge,.*?){4}')
+CeremonyStore=$(both "$(both "$store_login" "$store_settings")" "$hook_names")
+TabSwitchClearsCeremony=$(anchor $SETTINGS 'def handle_params\((?:(?!\n  defp? ).)*?assign\(:passkey_challenge, nil\)')
 GLOBAL_FACTS=(ReauthBindsUser ControllerChecksSessionUser TokenOneTime TokenBound SudoAtStart SudoAtFinish
-  ReconnectKeepsCeremony TabSwitchClearsCeremony)
+  CeremonyStore TabSwitchClearsCeremony)
 PAGE_FACTS=(StartIgnoredWhilePending ConsumesCeremony CancelClears)
 
 declare -A PF
@@ -120,11 +123,16 @@ done
 quoted=(); for h in "${HANDLERS[@]}"; do quoted+=("\"$h\""); done
 Handlers="{$(IFS=,; echo "${quoted[*]}" | sed 's/,/, /g')}"
 SudoChecked="{$(IFS=,; echo "${checked[*]}" | sed 's/,/, /g')}"
-ReauthRetiresOldToken=$(anchor $USER_AUTH 'defp create_or_extend_session\((?:(?!\n  defp? ).)*?delete_user_session_token')
-# TRUE when some function under lib/ both deletes rows and computes an age.
-CleanupExpired=$(cd "$ROOT" && find lib -name '*.ex' -print0 | xargs -0 cat | perl -0777 -ne '
-  my $hit = grep { /Repo\.delete_all/ && /\bago\(/ } split /\n(?=  (?:def|defp) )/;
-  print($hit ? "TRUE" : "FALSE")')
+ReauthRetiresOldToken=$(anchor $USER_AUTH 'def log_in_user\((?:(?!\n  defp? ).)*?delete_user_session_token\(old_token\)')
+# TokenSweeper runs at boot and every hour, deleting the rows of every
+# context past its validity.
+SWEEPER=lib/pinventory/accounts/token_sweeper.ex
+sweeps=FALSE
+[[ -f "$ROOT/$SWEEPER" ]] && sweeps=$(both "$(anchor $SWEEPER 'defp sweep\((?:(?!\n  defp? ).)*?Accounts\.delete_expired_user_tokens\(\)(?:(?!\n  defp? ).)*?Process\.send_after')" \
+  "$(anchor lib/pinventory/application.ex 'do: \[Pinventory\.Accounts\.TokenSweeper\]')")
+deletes=$(anchor $ACCOUNTS 'def delete_expired_user_tokens\b(?:(?!\n  def ).)*?Repo\.delete_all\(UserToken\.expired_query\(\)\)')
+covers=$(anchor $TOKEN 'def expired_query\b(?:(?!\n  defp? ).)*?"session"(?:(?!\n  defp? ).)*?"change:%"(?:(?!\n  defp? ).)*?"passkey_login"')
+CleanupExpired=$(both "$sweeps" "$(both "$deletes" "$covers")")
 PHANTOM_PLUG=deps/phantom_mcp/lib/phantom/plug.ex
 per_request=TRUE
 if [[ -f "$ROOT/$PHANTOM_PLUG" ]]; then per_request=$(anchor $PHANTOM_PLUG 'router\.connect\(conn\)')

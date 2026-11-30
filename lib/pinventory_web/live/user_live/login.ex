@@ -2,6 +2,7 @@ defmodule PinventoryWeb.UserLive.Login do
   use PinventoryWeb, :live_view
 
   alias Pinventory.Accounts
+  alias Pinventory.Accounts.Passkey.Ceremonies
   alias PinventoryWeb.Passkey.Wire
 
   @impl true
@@ -66,7 +67,7 @@ defmodule PinventoryWeb.UserLive.Login do
             type="button"
             class="btn w-full"
             phx-click="passkey_start"
-            disabled={@passkey_ceremony != nil}
+            disabled={@passkey_challenge != nil}
           >
             <.icon name="hero-finger-print" class="size-4" />
             {if @reauth?, do: "Confirm with a passkey", else: "Log in with a passkey"}
@@ -121,7 +122,7 @@ defmodule PinventoryWeb.UserLive.Login do
            trigger_submit: false,
            reauth?: reauth?,
            passkey_supported?: true,
-           passkey_ceremony: nil,
+           passkey_challenge: nil,
            passkey_login_token: nil,
            # Binds the one-time login token to this browser's Plug session.
            passkey_binding: session["passkey_binding"]
@@ -134,24 +135,30 @@ defmodule PinventoryWeb.UserLive.Login do
     {:noreply, assign(socket, :trigger_submit, true)}
   end
 
-  # Passkey ceremony. The challenge lives in this LiveView process: a
-  # reconnect drops it and the user just presses the button again.
+  # Passkey ceremony. Passkey.Ceremonies holds it under this browser's
+  # binding, so a reconnect's new process can still finish the open prompt.
+  # @passkey_challenge is the one this page started; it disables the button.
   def handle_event("passkey_start", _params, socket) do
-    begin_opts =
-      if socket.assigns.reauth?, do: [user: socket.assigns.current_scope.user], else: []
+    if socket.assigns.passkey_challenge != nil do
+      {:noreply, socket}
+    else
+      begin_opts =
+        if socket.assigns.reauth?, do: [user: socket.assigns.current_scope.user], else: []
 
-    {options, ceremony} = Accounts.begin_passkey_authentication(begin_opts)
+      {options, ceremony} = Accounts.begin_passkey_authentication(begin_opts)
+      challenge = Ceremonies.put(socket.assigns.passkey_binding, ceremony)
 
-    {:noreply,
-     socket
-     |> assign(:passkey_ceremony, ceremony)
-     |> push_event("passkey:authenticate", %{options: options})}
+      {:noreply,
+       socket
+       |> assign(:passkey_challenge, challenge)
+       |> push_event("passkey:authenticate", %{options: options})}
+    end
   end
 
-  def handle_event("passkey_assertion", %{"credential" => raw}, socket) do
-    # Consume the ceremony on every attempt, success or not.
-    ceremony = socket.assigns.passkey_ceremony
-    socket = assign(socket, :passkey_ceremony, nil)
+  def handle_event("passkey_assertion", %{"challenge" => challenge, "credential" => raw}, socket) do
+    # Take the ceremony on every attempt, success or not.
+    ceremony = Ceremonies.take(socket.assigns.passkey_binding, challenge)
+    socket = assign(socket, :passkey_challenge, nil)
 
     with %Accounts.Passkey.Ceremony{} <- ceremony,
          binding when is_binary(binding) <- socket.assigns.passkey_binding,
@@ -166,14 +173,15 @@ defmodule PinventoryWeb.UserLive.Login do
 
   def handle_event("passkey_assertion", _params, socket) do
     {:noreply,
-     socket |> assign(:passkey_ceremony, nil) |> put_flash(:error, "Passkey sign-in failed")}
+     socket |> assign(:passkey_challenge, nil) |> put_flash(:error, "Passkey sign-in failed")}
   end
 
-  def handle_event("passkey_cancel", _params, socket) do
-    {:noreply, assign(socket, :passkey_ceremony, nil)}
+  def handle_event("passkey_cancel", params, socket) do
+    Ceremonies.take(socket.assigns.passkey_binding, params["challenge"])
+    {:noreply, assign(socket, :passkey_challenge, nil)}
   end
 
   def handle_event("passkey_unsupported", _params, socket) do
-    {:noreply, assign(socket, passkey_supported?: false, passkey_ceremony: nil)}
+    {:noreply, assign(socket, passkey_supported?: false, passkey_challenge: nil)}
   end
 end

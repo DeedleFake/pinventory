@@ -135,4 +135,40 @@ defmodule PinventoryWeb.UserLive.InvitesTest do
     assert_patch(view, ~p"/user/settings")
     assert has_element?(view, "#settings-account")
   end
+
+  describe "after sudo mode ends on an open page" do
+    setup %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+      %{view: view}
+    end
+
+    defp end_sudo(conn) do
+      override_token_authenticated_at(
+        get_session(conn, :user_token),
+        DateTime.add(DateTime.utc_now(:second), -21, :minute)
+      )
+    end
+
+    test "generating an invite sends you to log in", %{conn: conn, view: view} do
+      end_sudo(conn)
+
+      assert {:error, {:redirect, %{to: "/user/log-in"}}} =
+               view
+               |> form("#generate-invite-form", invite: %{email: unique_user_email()})
+               |> render_submit()
+
+      assert Accounts.list_pending_invites() == []
+    end
+
+    test "revoking an invite sends you to log in", %{conn: conn, view: view} do
+      {:ok, invite, _token} = Accounts.create_invite(unique_user_email())
+      end_sudo(conn)
+
+      assert {:error, {:redirect, %{to: "/user/log-in"}}} =
+               render_click(view, "revoke", %{"id" => invite.id})
+
+      assert [%{id: id}] = Accounts.list_pending_invites()
+      assert id == invite.id
+    end
+  end
 end

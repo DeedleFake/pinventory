@@ -3,6 +3,7 @@ defmodule PinventoryWeb.UserLive.Settings do
 
   alias Pinventory.Accounts
   alias Pinventory.Accounts.ApiToken
+  alias Pinventory.Accounts.Passkey.Ceremonies
   alias Pinventory.Audit
   alias PinventoryWeb.Passkey.Wire
   alias PinventoryWeb.UserAuth
@@ -163,7 +164,7 @@ defmodule PinventoryWeb.UserLive.Settings do
               id="add-passkey-button"
               type="button"
               phx-click="passkey_register"
-              disabled={@passkey_ceremony != nil}
+              disabled={@passkey_challenge != nil}
             >
               Add a passkey
             </.button>
@@ -631,7 +632,8 @@ defmodule PinventoryWeb.UserLive.Settings do
      |> assign(:activity_edits, [])
      |> assign(:passkeys, [])
      |> assign(:passkey_supported?, true)
-     |> assign(:passkey_ceremony, nil)
+     |> assign(:passkey_challenge, nil)
+     |> assign(:passkey_binding, session["passkey_binding"])
      |> assign(:api_tokens, [])
      |> assign(:api_token_form, api_token_form())
      |> assign(:latest_api_token, nil)
@@ -643,7 +645,10 @@ defmodule PinventoryWeb.UserLive.Settings do
 
   @impl true
   def handle_params(_params, _uri, socket) do
-    {:noreply, prepare_tab(socket)}
+    # Another tab unrenders the Passkeys section and its hook, so a pending
+    # passkey:register push may have no listener. Re-enable the button; the
+    # ceremony stays in Passkey.Ceremonies in case its prompt did open.
+    {:noreply, socket |> assign(:passkey_challenge, nil) |> prepare_tab()}
   end
 
   # Account, Users, and Activity all require a recent password login (sudo mode).
@@ -693,6 +698,50 @@ defmodule PinventoryWeb.UserLive.Settings do
     socket
     |> assign(:page_title, "Activity")
     |> assign(:activity_edits, Audit.list_recent_edits(limit: 50))
+  end
+
+  defp generate_invite(socket, email) do
+    case Accounts.create_invite(email, socket.assigns.current_scope) do
+      {:ok, invite, plain_token} ->
+        invite_url = url(~p"/user/invite/#{plain_token}")
+
+        {:noreply,
+         socket
+         |> assign(:latest_url, invite_url)
+         |> assign(:latest_email, invite.email)
+         |> assign(:latest_invite_id, invite.id)
+         |> assign(:invite_form, to_form(Accounts.change_invite(%{}), as: :invite))
+         |> stream_insert(:invites, invite, at: 0)
+         |> put_flash(:info, "Invite created. Copy the link now — it will not be shown again.")}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply, assign(socket, invite_form: to_form(changeset, as: :invite, action: :insert))}
+    end
+  end
+
+  defp revoke_invite(socket, id) do
+    case Accounts.revoke_invite(id) do
+      {:ok, invite} ->
+        socket =
+          socket
+          |> stream_delete(:invites, invite)
+          |> put_flash(:info, "Invite revoked.")
+
+        socket =
+          if socket.assigns.latest_invite_id == invite.id do
+            socket
+            |> assign(:latest_url, nil)
+            |> assign(:latest_email, nil)
+            |> assign(:latest_invite_id, nil)
+          else
+            socket
+          end
+
+        {:noreply, socket}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Could not revoke invite.")}
+    end
   end
 
   defp api_token_form(params \\ %{}, errors \\ []),
@@ -857,63 +906,40 @@ defmodule PinventoryWeb.UserLive.Settings do
   end
 
   def handle_event("generate", %{"invite" => invite_params}, socket) do
-    email = Map.get(invite_params, "email", "")
-
-    case Accounts.create_invite(email, socket.assigns.current_scope) do
-      {:ok, invite, plain_token} ->
-        invite_url = url(~p"/user/invite/#{plain_token}")
-
-        {:noreply,
-         socket
-         |> assign(:latest_url, invite_url)
-         |> assign(:latest_email, invite.email)
-         |> assign(:latest_invite_id, invite.id)
-         |> assign(:invite_form, to_form(Accounts.change_invite(%{}), as: :invite))
-         |> stream_insert(:invites, invite, at: 0)
-         |> put_flash(:info, "Invite created. Copy the link now — it will not be shown again.")}
-
-      {:error, %Ecto.Changeset{} = changeset} ->
-        {:noreply, assign(socket, invite_form: to_form(changeset, as: :invite, action: :insert))}
+    if sudo?(socket) do
+      generate_invite(socket, Map.get(invite_params, "email", ""))
+    else
+      {:noreply, require_sudo_redirect(socket)}
     end
   end
 
   def handle_event("revoke", %{"id" => id}, socket) do
-    case Accounts.revoke_invite(id) do
-      {:ok, invite} ->
-        socket =
-          socket
-          |> stream_delete(:invites, invite)
-          |> put_flash(:info, "Invite revoked.")
-
-        socket =
-          if socket.assigns.latest_invite_id == invite.id do
-            socket
-            |> assign(:latest_url, nil)
-            |> assign(:latest_email, nil)
-            |> assign(:latest_invite_id, nil)
-          else
-            socket
-          end
-
-        {:noreply, socket}
-
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Could not revoke invite.")}
+    if sudo?(socket) do
+      revoke_invite(socket, id)
+    else
+      {:noreply, require_sudo_redirect(socket)}
     end
   end
 
-  # Passkey enrollment. Sudo is checked at start and finish; the challenge
-  # lives in this LiveView process.
+  # Passkey enrollment. Sudo is checked at start and finish. Passkey.Ceremonies
+  # holds the ceremony under this browser's binding, so a reconnect's new
+  # process can still finish the open prompt. @passkey_challenge is the one
+  # this page started; it disables the button.
   def handle_event("passkey_register", _params, socket) do
     user = socket.assigns.current_scope.user
 
     if sudo?(socket) do
-      {options, ceremony} = Accounts.begin_passkey_registration(user)
+      if socket.assigns.passkey_challenge != nil do
+        {:noreply, socket}
+      else
+        {options, ceremony} = Accounts.begin_passkey_registration(user)
+        challenge = Ceremonies.put(socket.assigns.passkey_binding, ceremony)
 
-      {:noreply,
-       socket
-       |> assign(:passkey_ceremony, ceremony)
-       |> push_event("passkey:register", %{options: options})}
+        {:noreply,
+         socket
+         |> assign(:passkey_challenge, challenge)
+         |> push_event("passkey:register", %{options: options})}
+      end
     else
       {:noreply, require_sudo_redirect(socket)}
     end
@@ -921,8 +947,8 @@ defmodule PinventoryWeb.UserLive.Settings do
 
   def handle_event("passkey_attestation", params, socket) do
     user = socket.assigns.current_scope.user
-    ceremony = socket.assigns.passkey_ceremony
-    socket = assign(socket, :passkey_ceremony, nil)
+    ceremony = Ceremonies.take(socket.assigns.passkey_binding, params["challenge"])
+    socket = assign(socket, :passkey_challenge, nil)
 
     with true <- sudo?(socket) || :sudo,
          %Accounts.Passkey.Ceremony{} <- ceremony,
@@ -944,12 +970,13 @@ defmodule PinventoryWeb.UserLive.Settings do
     end
   end
 
-  def handle_event("passkey_cancel", _params, socket) do
-    {:noreply, assign(socket, :passkey_ceremony, nil)}
+  def handle_event("passkey_cancel", params, socket) do
+    Ceremonies.take(socket.assigns.passkey_binding, params["challenge"])
+    {:noreply, assign(socket, :passkey_challenge, nil)}
   end
 
   def handle_event("passkey_unsupported", _params, socket) do
-    {:noreply, assign(socket, passkey_supported?: false, passkey_ceremony: nil)}
+    {:noreply, assign(socket, passkey_supported?: false, passkey_challenge: nil)}
   end
 
   def handle_event("revoke_passkey", %{"id" => id}, socket) do

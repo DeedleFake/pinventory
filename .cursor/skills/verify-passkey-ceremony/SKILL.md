@@ -1,13 +1,13 @@
 ---
 name: verify-passkey-ceremony
-description: Model-check Pinventory's account security state machines: passkey ceremonies (passkey sign-in, sudo reauth with a passkey, adding a passkey in settings) with reconnects and tab switches, the one-time login token that turns a passkey sign-in into a session, the sudo window over every Settings handler, session and one-time token rows, API tokens on an open MCP session, and registration and invite consumption, using TLA+ models whose guard settings are read from the code. Use when a change touches UserLive.Login, UserLive.Settings (any handle_event, handle_params, load_tab, sudo?), UserLive.Registration or InviteRegistration, @passkey_ceremony, Accounts passkey, session token, invite, API token, or password functions, UserToken, UserAuth log_in_user, create_or_extend_session, renew_session, UserSessionController, McpRouter.connect, or assets/js/hooks/passkey.js, or when running /verify-passkey-ceremony.
+description: Model-check Pinventory's account security state machines: passkey ceremonies (passkey sign-in, sudo reauth with a passkey, adding a passkey in settings) with reconnects and tab switches, the one-time login token that turns a passkey sign-in into a session, the sudo window over every Settings handler, session and one-time token rows, API tokens on an open MCP session, and registration and invite consumption, using TLA+ models whose guard settings are read from the code. Use when a change touches UserLive.Login, UserLive.Settings (any handle_event, handle_params, load_tab, sudo?), UserLive.Registration or InviteRegistration, @passkey_challenge, Passkey.Ceremonies, Accounts.TokenSweeper, Accounts passkey, session token, invite, API token, or password functions, UserToken, UserAuth log_in_user, create_or_extend_session, renew_session, UserSessionController, McpRouter.connect, or assets/js/hooks/passkey.js, or when running /verify-passkey-ceremony.
 ---
 
 # Verify passkey ceremony
 
 Two TLA+ models. `model/PasskeyCeremony.tla` checks that a passkey challenge is accepted at most once, a sudo reauth never switches the signed-in user, a login token works once and only in the browser it was minted for, a passkey is added only in sudo mode, the passkey button never stays stuck, and a passkey prompt the user completes is not refused, even across a reconnect. `model/AccountSecurity.tla` checks the rest of the account's security state: the sudo window, token rows, API tokens, and sign-up. TLC, the TLA+ model checker, tries every order of the steps below within the bounds.
 
-The LiveView holds one ceremony in `@passkey_ceremony` and handles one event at a time. The browser and the LiveView each send on the socket without waiting for the other side, so a second click can reach the server before the reply that disables the button reaches the browser. A passkey sign-in ends with a token: the LiveView mints it, the page posts it with `phx-trigger-action`, and `UserSessionController.create_from_passkey/2` turns it into a session.
+`Accounts.Passkey.Ceremonies` holds each pending ceremony outside the LiveView process, keyed by the browser's `:passkey_binding` and the challenge, and the hook names the challenge in every response and cancel. The LiveView marks the one it started in `@passkey_challenge`, which disables the button, and handles one event at a time. The browser and the LiveView each send on the socket without waiting for the other side, so a second click can reach the server before the reply that disables the button reaches the browser. A passkey sign-in ends with a token: the LiveView mints it, the page posts it with `phx-trigger-action`, and `UserSessionController.create_from_passkey/2` turns it into a session.
 
 ## Run it
 
@@ -80,20 +80,20 @@ The script prints `code facts` first. Each is a model constant read from the cod
 
 | Constant | TRUE when the code has |
 |---|---|
-| `StartIgnoredWhilePending` | the start handler doing nothing while `@passkey_ceremony` is set. FALSE today: a second start replaces the pending ceremony |
-| `ConsumesCeremony` | the response handler setting `@passkey_ceremony` to nil before its `with`, so every attempt uses the ceremony up |
-| `CancelClears` | `passkey_cancel` setting `@passkey_ceremony` to nil |
+| `StartIgnoredWhilePending` | the start handler doing nothing while `@passkey_challenge` is set |
+| `ConsumesCeremony` | the response handler calling `Ceremonies.take/2` and setting `@passkey_challenge` to nil before its `with`, so every attempt uses the ceremony up |
+| `CancelClears` | `passkey_cancel` taking the ceremony its `challenge` names and setting `@passkey_challenge` to nil |
 | `ReauthBindsUser` | `passkey_start` passing `[user: current_scope.user]` when `reauth?`, and `finish_passkey_authentication/2` checking `is_nil(bound_user_id) or cred.user_id == bound_user_id` |
 | `ControllerChecksSessionUser` | `create_from_passkey/2` calling `passkey_failed/1` when the token's user is not the session user |
 | `TokenOneTime` | `consume_passkey_login_token/2` requiring `{1, _}` from the `Repo.delete_all` of the row |
 | `TokenBound` | `UserToken.passkey_login_hash/2` hashing the browser binding into the token hash, and the controller passing `get_session(conn, :passkey_binding)` |
 | `SudoAtStart` | `passkey_register` checking `sudo?(socket)` before it begins |
 | `SudoAtFinish` | `passkey_attestation` starting its `with` on `true <- sudo?(socket) \|\| :sudo` |
-| `ReconnectKeepsCeremony` | `login.ex` and `settings.ex` reading the ceremony back from the session. FALSE today: it lives only in socket assigns |
-| `TabSwitchClearsCeremony` | `load_tab/2` or `handle_params/3` in `settings.ex` setting `:passkey_ceremony` to nil. FALSE today |
-| `SudoChecked` | the set of Settings handlers in `HANDLERS` (in the script) whose `handle_event` clause calls `sudo?(socket)`. Today every one except `generate` and `revoke` |
-| `ReauthRetiresOldToken` | `UserAuth.create_or_extend_session/3` deleting the old session token. FALSE today |
-| `CleanupExpired` | any function under `lib/` that calls `Repo.delete_all` and `ago(`. FALSE today |
+| `CeremonyStore` | `login.ex` and `settings.ex` calling `Ceremonies.put(socket.assigns.passkey_binding, ceremony)` and taking it by the event's `challenge`, and `passkey.js` sending `challenge` with all four responses and cancels |
+| `TabSwitchClearsCeremony` | `handle_params/3` in `settings.ex` setting `:passkey_challenge` to nil |
+| `SudoChecked` | the set of Settings handlers in `HANDLERS` (in the script) whose `handle_event` clause calls `sudo?(socket)`. Today all of them |
+| `ReauthRetiresOldToken` | `UserAuth.log_in_user/3` deleting the browser's previous session token |
+| `CleanupExpired` | `Accounts.TokenSweeper` started by `application.ex` and calling `Accounts.delete_expired_user_tokens/0` then `Process.send_after`, which deletes `UserToken.expired_query/0`, covering the `session`, `change:`, and `passkey_login` contexts |
 | `ConnectChecksEachRequest` | `McpRouter.connect/2` calling `Accounts.fetch_scope_for_api_token/1`, and `Phantom.Plug` (in `deps/`) calling `router.connect(conn)` per request |
 | `RegistrationSetsPassword` | `User.registration_changeset/3` casting `:password` and calling `validate_password` |
 | `InviteReReadsInTx` | `register_user_with_invite/2` calling `get_pending_invite_by_token/1` again first inside `Repo.transact` |
@@ -106,7 +106,7 @@ When a rule fails:
 2. A fact flipped by accident, for example after a reformat. Fix the regex.
 3. No fact changed, but a rule fails. The change altered behavior that the model describes as fixed. Find the action in the table below, compare it with the code, and update the model to match the code. Never loosen a rule to make it pass.
 
-Replay a counterexample against the real code before calling it a bug. `Pinventory.SoftAuthenticator` in `test/support` signs real assertions, so a LiveView test can send `render_hook(view, "passkey_start", %{})` twice and then answer the first challenge with `render_hook(view, "passkey_assertion", ...)`.
+Replay a counterexample against the real code before calling it a bug. `Pinventory.SoftAuthenticator` in `test/support` signs real assertions, so a LiveView test can send `render_hook(view, "passkey_start", %{})`, take the challenge from the `passkey:authenticate` push, and answer it with `render_hook(view, "passkey_assertion", %{challenge: ..., credential: ...})`. A second `live/2` on the same `conn` is a reconnect: a new process on the same browser session.
 
 ## Where the models come from
 
@@ -116,20 +116,22 @@ A challenge is a number. An assertion passes `Wax` only for the challenge it was
 
 | Model action | Code |
 |---|---|
-| `Click` | the passkey button, `phx-click` with `disabled={@passkey_ceremony != nil}`. A click can land before the reply that disables it |
+| `Click` | the passkey button, `phx-click` with `disabled={@passkey_challenge != nil}`. A click can land before the reply that disables it |
 | `Receive` | the browser applying a reply. `assets/js/hooks/passkey.js` runs `navigator.credentials.get` or `create` on `passkey:authenticate` or `passkey:register`. The browser rejects a second request while one is open, and the hook sends `passkey_cancel` |
 | `Complete` | the user finishing the prompt: the hook sends `passkey_assertion` or `passkey_attestation` |
 | `Dismiss` | the user closing the prompt or it timing out: the hook sends `passkey_cancel` |
 | `Resend` | the same response arriving again, for a replay. LiveView does not resend events by itself |
 | `Expire` | sudo mode ending (`sudo?/1` turns false after 20 minutes or when the session token goes) |
 | `Start` | `handle_event("passkey_start")` with `Accounts.begin_passkey_authentication/1` (bound to the session user on reauth), or `handle_event("passkey_register")` with `sudo?/1`, `require_sudo_redirect/1`, `Accounts.begin_passkey_registration/1` |
-| `Respond` | `handle_event("passkey_assertion")`: clear `@passkey_ceremony`, `Accounts.finish_passkey_authentication/2`, `Accounts.mint_passkey_login_token/2`. Or `handle_event("passkey_attestation")`: clear, `sudo?/1`, `Accounts.finish_passkey_registration/4` |
-| `Cancel` | `handle_event("passkey_cancel")` |
-| `Reconnect` | the socket dropping and LiveView rejoining: a new process runs `mount/3` with `@passkey_ceremony` nil, and messages on the old socket are lost. The browser's prompt stays open and the hook still sends its result |
-| `TabAway`, `Tab`, `TabBack` | register: another Settings tab (a patch, `handle_params/3` and `load_tab/2`). The Passkeys section renders only under `:edit`, so its hook is destroyed and a `push_event` that arrives later has no listener. Only while no prompt is open, since the prompt is modal |
+| `Respond` | `handle_event("passkey_assertion")`: `Ceremonies.take/2` by the event's challenge, clear `@passkey_challenge`, `Accounts.finish_passkey_authentication/2`, `Accounts.mint_passkey_login_token/2`. Or `handle_event("passkey_attestation")`: take, clear, `sudo?/1`, `Accounts.finish_passkey_registration/4` |
+| `Cancel` | `handle_event("passkey_cancel")`: `Ceremonies.take/2` by the event's challenge, clear `@passkey_challenge` |
+| `Reconnect` | the socket dropping and LiveView rejoining: a new process runs `mount/3` with `@passkey_challenge` nil, and messages on the old socket are lost. `Passkey.Ceremonies` keeps what it holds. The browser's prompt stays open and the hook still sends its result |
+| `TabAway`, `Tab`, `TabBack` | register: another Settings tab (a patch, `handle_params/3` and `load_tab/2`, which clears `@passkey_challenge` but leaves the ceremony held). The Passkeys section renders only under `:edit`, so its hook is destroyed and a `push_event` that arrives later has no listener. Only while no prompt is open, since the prompt is modal |
 | `Post` | `phx-trigger-action` posting the token to `UserSessionController.create_from_passkey/2`: `Accounts.consume_passkey_login_token/2`, which checks `UserToken.passkey_login_hash/2`, then the session user check and `UserAuth.log_in_user/3`. `from = "elsewhere"` is a leaked token posted by another browser |
 
-Ghost variables exist only for checking: `accepted` is the challenges already accepted, and `bad` records which rule a step broke. `bad.replayed` notes that a resent response was handled. From then on `CompletedPromptWorks` is not judged, because the handler clears whatever ceremony is pending before it checks the response, so a stale resend uses up the current ceremony. That is fail-closed and needs a duplicate event, which LiveView does not send.
+`held` is the set of challenges in `Passkey.Ceremonies`; without `CeremonyStore` the only findable ceremony is `slot`, the assign.
+
+Ghost variables exist only for checking: `accepted` is the challenges already accepted, and `bad` records which rule a step broke. `bad.replayed` notes that a resent response was handled. From then on `CompletedPromptWorks` is not judged, because the handler clears `@passkey_challenge` before it checks the response, so a stale resend re-enables the button while the current ceremony is pending. That is fail-closed and needs a duplicate event, which LiveView does not send.
 
 ### AccountSecurity.tla
 
@@ -137,8 +139,8 @@ Ghost variables exist only for checking: `accepted` is the challenges already ac
 |---|---|
 | `OpenSettings`, `SudoEnds`, `Reauth` | `prepare_tab/1` needing `sudo?/1`, `Accounts.sudo_mode?/2` after 20 minutes, a reauth on `/user/log-in` |
 | `Act(h)` | `handle_event(h)` in `settings.ex`; a checked one calls `require_sudo_redirect/1` when `sudo?/1` is false |
-| `LogIn`, `ReLogIn` | `UserAuth.log_in_user/3` and `create_or_extend_session/3`; for the same user `renew_session/2` returns the conn as it is |
-| `Age`, `Dropped`, `Cleanup` | a row's validity running out (only the lookup queries check it), the browser signed out, a cleanup job if any |
+| `LogIn`, `ReLogIn` | `UserAuth.log_in_user/3`, which deletes the browser's previous session token, and `create_or_extend_session/3`; for the same user `renew_session/2` returns the conn as it is |
+| `Age`, `Dropped`, `Cleanup` | a row's validity running out (the lookup queries check it), the browser signed out, `Accounts.TokenSweeper` deleting `UserToken.expired_query/0` at boot and every hour (weak fairness: it keeps running) |
 | `LogOut`, `PasswordChange` | `log_out_user/1`, `Accounts.update_user_password/2` and `update_user_and_delete_all_tokens/1` |
 | `McpConnect`, `Revoke`, `Request` | the MCP client's `initialize`, `revoke_api_token`/`revoke_all_api_tokens`/`replace_api_token`, a tool call through `Phantom.Plug`, which runs `McpRouter.connect/2` each time |
 | `Register`, `PostLands`, `PostFails`, `PasswordLogIn` | `Registration` and `InviteRegistration` creating the account, then `trigger_submit` posting to `UserSessionController`; the login page |
@@ -158,36 +160,32 @@ Ghost variables exist only for checking: `accepted` is the challenges already ac
 - The password login form, magic links, and remember-me cookies.
 - `passkey_unsupported`, passkey revoke and rename, and the duplicate-passkey error.
 - `Wire.assertion/1` and `Wire.attestation/1` decoding, `passkey_codec.js`, and the WebAuthn checks inside `Wax` (origin, RP ID, user verification).
-- Challenge expiry, and how long each token context lasts.
+- Challenge expiry (`Passkey.Ceremonies` drops ceremonies past their Wax timeout), and how long each token context lasts.
+- Other open tabs of the same browser after a reauth: they hold the deleted token, so their next reconnect goes to the login page.
 - The Settings invite list and the latest invite link going stale. `verify-live-views` covers those.
 - Anything beyond the bounds above.
 
 ## Findings
 
-Each finding is in `KNOWN_FINDINGS` in the script, as `run:rule`.
-
-- `login:CompletedPromptWorks`, `reauth:CompletedPromptWorks`, `register:CompletedPromptWorks`. The user double-clicks the passkey button. Both `passkey_start` events reach the LiveView before the reply that disables the button. The second start replaces `@passkey_ceremony` with a new challenge. The browser opens the first prompt and rejects the second request, so the hook sends `passkey_cancel`, which clears the ceremony. The user completes the first prompt, and `passkey_assertion` finds no ceremony: "Passkey sign-in failed". Without the browser's rejection, the first prompt's assertion fails against the second challenge. Fails closed, so no security impact, but the user must press the button again. Since dd8083e (#14), on both pages. A scratch LiveView test confirmed the server side. That a fast double click sends two events is inferred from the `disabled` attribute being the only guard.
-
-- `login:PromptSurvivesReconnect`, `reauth:PromptSurvivesReconnect`, `register:PromptSurvivesReconnect`. The user presses the passkey button and the prompt opens. The socket drops and LiveView reconnects: the new process's `mount/3` starts with `@passkey_ceremony` nil. The user completes the prompt, the hook sends `passkey_assertion` (or `passkey_attestation`) to the new process, and it finds no ceremony: "Passkey sign-in failed". The user must press the button again.
-- `register:ButtonNeverStuck`. The user presses "Add passkey" and opens another Settings tab before the reply arrives. The Passkeys section is not rendered there, so its hook is destroyed, and the `passkey:register` push arrives with no listener. `load_tab/2` does not clear `@passkey_ceremony`. Back on the Passkeys tab the button renders `disabled={@passkey_ceremony != nil}` and stays disabled until reload.
-- `sudo:MutationsOnlyInSudo`. The user opens Settings in sudo mode and leaves the tab open. Twenty minutes later `sudo?/1` is false, but `handle_event("generate")` and `handle_event("revoke")` never call it, so the stale tab still creates and revokes invites. Every other handler in the list checks.
-- `sessions:ReauthRetiresOld`. The user is signed in and reauths for sudo. `create_or_extend_session/3` mints a new token, but `renew_session/2` skips the same user and nothing deletes the old token, so its row stays valid until it expires. This is the `phx.gen.auth` default.
-- `sessions:ExpiredRowsGoAway`. A token row expires. Only the validity queries look at its age; no code deletes expired rows, so it stays forever. The same holds for `passkey_login` and `change_email` rows that are never used.
+None. `KNOWN_FINDINGS` in the script is empty: every rule holds in every run.
 
 ## Coverage
 
-Sync commit: `f2154b6fd6e95309198b2a5aa338521208772306`
+Sync commit: `929ae24e1c5f2571666630b4ae8ab6687cd2d971`
 
 Move the sync commit forward only after you confirm, at the new commit, that the model and the code facts still describe the code below. The script lists covered files changed since the sync commit.
 
 - `lib/pinventory_web/live/user_live/login.ex`: `handle_event/3` for `passkey_start`, `passkey_assertion`, `passkey_cancel`, the passkey button's `disabled` attribute in `render/1`
+- `lib/pinventory/accounts/passkey/ceremonies.ex`: `put/2`, `take/2`
+- `lib/pinventory/accounts/token_sweeper.ex`: `init/1`, `sweep/1`
+- `lib/pinventory/application.ex`: `token_sweeper/0`
 - `lib/pinventory_web/live/user_live/settings.ex`: `mount/3`, `handle_params/3`, `prepare_tab/1`, `load_tab/2`, every `handle_event/3` in the script's `HANDLERS` and `passkey_cancel`, `sudo?/1`, `require_sudo_redirect/1`
 - `lib/pinventory_web/live/user_live/registration.ex`: the save handler and `trigger_submit`
 - `lib/pinventory_web/live/user_live/invite_registration.ex`: the save handler and `trigger_submit`
 - `lib/pinventory_web/user_auth.ex`: `log_in_user/3`, `log_out_user/1`, `create_or_extend_session/3`, `renew_session/2`
 - `lib/pinventory/accounts/user.ex`: `registration_changeset/3`
 - `lib/pinventory_web/mcp_router.ex`: `connect/2`
-- `lib/pinventory/accounts.ex`: `register_user_with_invite/2`, `get_pending_invite_by_token/1`, `sudo_mode?/2`, `update_user_password/2`, `update_user_and_delete_all_tokens/1`, `fetch_scope_for_api_token/1`, `begin_passkey_authentication/1`, `finish_passkey_authentication/2`, `begin_passkey_registration/1`, `finish_passkey_registration/4`, `mint_passkey_login_token/2`, `consume_passkey_login_token/2`
-- `lib/pinventory/accounts/user_token.ex`: `build_passkey_login_token/2`, `verify_passkey_login_token_query/2`, `passkey_login_hash/2`
+- `lib/pinventory/accounts.ex`: `delete_expired_user_tokens/0`, `register_user_with_invite/2`, `get_pending_invite_by_token/1`, `sudo_mode?/2`, `update_user_password/2`, `update_user_and_delete_all_tokens/1`, `fetch_scope_for_api_token/1`, `begin_passkey_authentication/1`, `finish_passkey_authentication/2`, `begin_passkey_registration/1`, `finish_passkey_registration/4`, `mint_passkey_login_token/2`, `consume_passkey_login_token/2`
+- `lib/pinventory/accounts/user_token.ex`: `expired_query/0`, `build_passkey_login_token/2`, `verify_passkey_login_token_query/2`, `passkey_login_hash/2`
 - `lib/pinventory_web/controllers/user_session_controller.ex`: `create_from_passkey/2`
 - `assets/js/hooks/passkey.js`: the `passkey:authenticate` and `passkey:register` handlers

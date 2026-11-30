@@ -124,6 +124,7 @@ defmodule PinventoryWeb.UserLive.LoginTest do
       lv
       |> element("#passkey-login")
       |> render_hook("passkey_assertion", %{
+        challenge: options.challenge,
         credential: SoftAuthenticator.get(auth, options, opts)
       })
     end
@@ -170,12 +171,17 @@ defmodule PinventoryWeb.UserLive.LoginTest do
       assert_push_event lv, "passkey:authenticate", %{options: options}
       credential = SoftAuthenticator.get(auth, options, sign_count: 0)
 
-      lv |> element("#passkey-login") |> render_hook("passkey_cancel", %{})
+      lv
+      |> element("#passkey-login")
+      |> render_hook("passkey_cancel", %{challenge: options.challenge})
 
       html =
         lv
         |> element("#passkey-login")
-        |> render_hook("passkey_assertion", %{credential: credential})
+        |> render_hook("passkey_assertion", %{
+          challenge: options.challenge,
+          credential: credential
+        })
 
       assert html =~ "Passkey sign-in failed"
     end
@@ -213,6 +219,85 @@ defmodule PinventoryWeb.UserLive.LoginTest do
       {:ok, lv, _html} = live(conn, ~p"/user/log-in")
       lv |> element("#passkey-login") |> render_hook("passkey_unsupported", %{})
       refute has_element?(lv, "#passkey-login-button")
+    end
+
+    test "a second start while a ceremony is pending keeps the first challenge", %{conn: conn} do
+      user = user_fixture()
+      {auth, _} = passkey_fixture(user)
+      {:ok, lv, _html} = live(conn, ~p"/user/log-in")
+
+      lv |> element("#passkey-login") |> render_hook("passkey_start", %{})
+      assert_push_event lv, "passkey:authenticate", %{options: options}
+
+      lv |> element("#passkey-login") |> render_hook("passkey_start", %{})
+      refute_push_event lv, "passkey:authenticate", %{options: _}
+
+      lv
+      |> element("#passkey-login")
+      |> render_hook("passkey_assertion", %{
+        challenge: options.challenge,
+        credential: SoftAuthenticator.get(auth, options, user_handle: Ecto.UUID.dump!(user.id))
+      })
+
+      conn = follow_trigger_action(form(lv, "#passkey_login_form"), conn)
+      assert redirected_to(conn) == ~p"/"
+
+      {session_user, _} =
+        Pinventory.Accounts.get_user_by_session_token(get_session(conn, :user_token))
+
+      assert session_user.id == user.id
+    end
+
+    # A reconnect is a new LiveView process on the same browser session.
+    test "a prompt left open across a reconnect still signs in", %{conn: conn} do
+      user = user_fixture()
+      {auth, _} = passkey_fixture(user)
+      {:ok, before, _html} = live(conn, ~p"/user/log-in")
+
+      before |> element("#passkey-login-button") |> render_click()
+      assert_push_event before, "passkey:authenticate", %{options: options}
+
+      {:ok, lv, _html} = live(conn, ~p"/user/log-in")
+      refute has_element?(lv, "#passkey-login-button[disabled]")
+
+      lv
+      |> element("#passkey-login")
+      |> render_hook("passkey_assertion", %{
+        challenge: options.challenge,
+        credential: SoftAuthenticator.get(auth, options, user_handle: Ecto.UUID.dump!(user.id))
+      })
+
+      conn = follow_trigger_action(form(lv, "#passkey_login_form"), conn)
+      assert redirected_to(conn) == ~p"/"
+    end
+
+    test "the old prompt's cancel after a reconnect leaves the new prompt working", %{
+      conn: conn
+    } do
+      user = user_fixture()
+      {auth, _} = passkey_fixture(user)
+      {:ok, before, _html} = live(conn, ~p"/user/log-in")
+
+      before |> element("#passkey-login-button") |> render_click()
+      assert_push_event before, "passkey:authenticate", %{options: old}
+
+      {:ok, lv, _html} = live(conn, ~p"/user/log-in")
+      lv |> element("#passkey-login-button") |> render_click()
+      assert_push_event lv, "passkey:authenticate", %{options: options}
+
+      lv
+      |> element("#passkey-login")
+      |> render_hook("passkey_cancel", %{challenge: old.challenge})
+
+      lv
+      |> element("#passkey-login")
+      |> render_hook("passkey_assertion", %{
+        challenge: options.challenge,
+        credential: SoftAuthenticator.get(auth, options, user_handle: Ecto.UUID.dump!(user.id))
+      })
+
+      conn = follow_trigger_action(form(lv, "#passkey_login_form"), conn)
+      assert redirected_to(conn) == ~p"/"
     end
   end
 end
