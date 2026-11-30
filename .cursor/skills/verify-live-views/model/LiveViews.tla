@@ -16,6 +16,9 @@
 (*   "block": the page allows the action only when its list is empty      *)
 (*            (deleting a location with no items)                          *)
 (*                                                                         *)
+(* The invites run also has the latest-invite panel (#latest-invite-url): *)
+(* the one-time link for the invite this page just generated.             *)
+(*                                                                         *)
 (* The boolean constants are code facts that scripts/check-live-views     *)
 (* reads from the code.                                                    *)
 (***************************************************************************)
@@ -29,7 +32,11 @@ CONSTANTS
                        \* reloads the list on a notice
     ToleratesMissing,  \* a pick of a row that is gone returns an error
                        \* instead of raising
-    RefreshOnRefusal   \* a refused action reloads the list
+    RefreshOnRefusal,  \* a refused action reloads the list
+    HasPanel,          \* the page generates rows and shows the newest
+                       \* one's link in a panel (invites only)
+    PanelFollowsList   \* reloading the list drops a panel row that is no
+                       \* longer in it
 
 ASSUME Kind \in {"pick", "block"}
 
@@ -39,17 +46,30 @@ VARIABLES
     state,    \* "closed", "open", or "crashed"
     pending,  \* a notice is on its way to the page
     changes,  \* other people's changes so far
-    bad       \* ghost: an action was refused only because the list was stale
+    bad,      \* ghost: an action was refused only because the list was stale
+    panel     \* the row whose link the panel offers: {} or one row
 
-vars == <<store, view, state, pending, changes, bad>>
+vars == <<store, view, state, pending, changes, bad, panel>>
 
 Init ==
     /\ store \in SUBSET Rows /\ view = {} /\ state = "closed"
-    /\ pending = FALSE /\ changes = 0 /\ bad = FALSE
+    /\ pending = FALSE /\ changes = 0 /\ bad = FALSE /\ panel = {}
+
+\* Reloading the list: the panel keeps its row only if the reload still
+\* lists it, when the code checks.
+Reload == /\ view' = store
+          /\ panel' = IF PanelFollowsList THEN panel \cap store ELSE panel
 
 \* mount/3 or handle_params/3 loads the list.
 Open == state = "closed" /\ state' = "open" /\ view' = store /\ pending' = FALSE
-        /\ UNCHANGED <<store, changes, bad>>
+        /\ UNCHANGED <<store, changes, bad, panel>>
+
+\* generate_invite/2: Accounts.create_invite/2, stream_insert, and
+\* :latest_url / :latest_invite_id set to the new invite.
+Generate(r) ==
+    /\ HasPanel /\ state = "open" /\ r \notin store
+    /\ store' = store \cup {r} /\ view' = view \cup {r} /\ panel' = {r}
+    /\ UNCHANGED <<state, pending, changes, bad>>
 
 \* Someone else creates or deletes a row: another page, or the MCP agent.
 \* An invite also leaves the pending list when it is used or expires.
@@ -58,21 +78,30 @@ Change(r) ==
     /\ store' = IF r \in store THEN store \ {r} ELSE store \cup {r}
     /\ changes' = changes + 1
     /\ pending' = (Subscribes /\ state = "open")
-    /\ UNCHANGED <<view, state, bad>>
+    /\ UNCHANGED <<view, state, bad, panel>>
 
-Notice == state = "open" /\ pending /\ view' = store /\ pending' = FALSE
+Notice == state = "open" /\ pending /\ Reload /\ pending' = FALSE
           /\ UNCHANGED <<store, state, changes, bad>>
 
 \* "pick": select_floor, a stock row's quantity and Save, the location
-\* filter, or Revoke on an invite.
+\* filter, or Revoke on an invite. A Revoke that works deletes the invite,
+\* stream_deletes it, and clears the panel when it shows that invite.
 Pick(r) ==
     /\ Kind = "pick" /\ state = "open" /\ r \in view
-    /\ IF r \in store THEN UNCHANGED <<view, state, bad>>
-       ELSE IF ~ToleratesMissing THEN state' = "crashed" /\ view' = {} /\ UNCHANGED bad
-       ELSE /\ bad' = (bad \/ ~RefreshOnRefusal)
-            /\ view' = IF RefreshOnRefusal THEN store ELSE view
-            /\ UNCHANGED state
-    /\ UNCHANGED <<store, pending, changes>>
+    /\ IF r \in store
+          THEN IF HasPanel
+                  THEN /\ store' = store \ {r} /\ view' = view \ {r}
+                       /\ panel' = panel \ {r}
+                       /\ UNCHANGED <<state, bad>>
+                  ELSE UNCHANGED <<store, view, state, bad, panel>>
+       ELSE /\ UNCHANGED store
+            /\ IF ~ToleratesMissing
+                  THEN state' = "crashed" /\ view' = {} /\ UNCHANGED <<bad, panel>>
+               ELSE IF RefreshOnRefusal
+                  THEN Reload /\ UNCHANGED <<state, bad>>
+               ELSE /\ bad' = TRUE
+                    /\ UNCHANGED <<view, state, panel>>
+    /\ UNCHANGED <<pending, changes>>
 
 \* "block": open_delete_modal on LocationLive. The page refuses while its
 \* list is not empty; Locations.delete/2 checks the store again.
@@ -84,12 +113,13 @@ TryDelete ==
           ELSE \* the delete itself refuses when the store has rows, and
                \* refresh_location_items/1 reloads the list
                /\ view' = store /\ UNCHANGED bad
-    /\ UNCHANGED <<store, state, pending, changes>>
+    /\ UNCHANGED <<store, state, pending, changes, panel>>
 
 Close == state = "open" /\ state' = "closed" /\ view' = {} /\ pending' = FALSE
-         /\ UNCHANGED <<store, changes, bad>>
+         /\ panel' = {} /\ UNCHANGED <<store, changes, bad>>
 
-Next == Open \/ Notice \/ Close \/ TryDelete \/ \E r \in Rows : Change(r) \/ Pick(r)
+Next == Open \/ Notice \/ Close \/ TryDelete
+        \/ \E r \in Rows : Change(r) \/ Pick(r) \/ Generate(r)
 
 Spec == Init /\ [][Next]_vars
 
@@ -98,7 +128,8 @@ Symmetry == Permutations(Rows)
 -----------------------------------------------------------------------------
 (* Rules. Each is checked by scripts/check-live-views.                     *)
 
-TypeOK == store \subseteq Rows /\ view \subseteq Rows /\ state \in {"closed", "open", "crashed"}
+TypeOK == /\ store \subseteq Rows /\ view \subseteq Rows /\ panel \subseteq Rows
+          /\ Cardinality(panel) <= 1 /\ state \in {"closed", "open", "crashed"}
 
 \* No change elsewhere crashes the page.
 ViewNeverCrashes == state # "crashed"
@@ -109,4 +140,8 @@ CaughtUpViewMatchesStore == (state = "open" /\ ~pending) => view = store
 \* The page never refuses an action only because its list is stale and
 \* then keeps that stale list, so the user is stuck until a reload.
 NoStaleRefusal == ~bad
+
+\* Once its notices are handled, the panel never offers a link for a row
+\* that is gone: an invite revoked elsewhere, used, or expired.
+PanelOffersOnlyPending == (state = "open" /\ ~pending) => panel \subseteq store
 =============================================================================

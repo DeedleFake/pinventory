@@ -272,6 +272,8 @@ defmodule PinventoryWeb.LocationLive do
 
   @impl true
   def mount(_params, _session, socket) do
+    if connected?(socket), do: LiveEdits.subscribe(:items)
+
     {:ok,
      socket
      |> assign(:name_dirty?, false)
@@ -428,6 +430,9 @@ defmodule PinventoryWeb.LocationLive do
     {:noreply, Presence.refresh_editors(socket)}
   end
 
+  def handle_info({LiveEdits, :items, _event}, socket),
+    do: {:noreply, refresh_location_items(socket)}
+
   def handle_info({LiveEdits, {:location, id}, :saved}, socket) do
     {:noreply, reconcile(socket, Locations.get(id))}
   end
@@ -513,6 +518,8 @@ defmodule PinventoryWeb.LocationLive do
   end
 
   defp open_delete_modal(socket) do
+    socket = refresh_location_items(socket)
+
     if delete_blocked?(socket) do
       socket
     else

@@ -2,6 +2,7 @@ defmodule PinventoryWeb.LocationsLive do
   use PinventoryWeb, :live_view
 
   alias Pinventory.FloorPlans
+  alias Pinventory.LiveEdits
   alias Pinventory.Locations
   alias Pinventory.Locations.Location
 
@@ -360,25 +361,21 @@ defmodule PinventoryWeb.LocationsLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    floors = FloorPlans.list_floors()
-    selected = List.first(floors)
-    locations = Locations.list_with_item_counts_and_placements()
+    if connected?(socket) do
+      Locations.subscribe()
+      FloorPlans.subscribe()
+      LiveEdits.subscribe(:items)
+    end
 
     socket =
       socket
       |> assign(:page_title, "Locations")
       |> assign(:new_form, empty_new_form())
       |> assign(:dirty?, false)
-      |> assign(:floors, floors)
-      |> assign(:selected_floor, selected && FloorPlans.get_floor!(selected.id))
-      |> assign(
-        :placement_by_location,
-        if(floors != [], do: FloorPlans.placement_index(), else: %{})
-      )
       |> stream_configure(:locations, dom_id: &"location-#{&1.id}")
-      |> stream(:locations, locations)
+      |> load_lists()
 
-    {:ok, socket}
+    {:ok, assign(socket, :selected_floor, List.first(socket.assigns.floors))}
   end
 
   @impl true
@@ -414,8 +411,15 @@ defmodule PinventoryWeb.LocationsLive do
     {:noreply, push_patch(socket, to: locations_floor_path(floor_id))}
   end
 
+  def handle_info({change, _by}, socket) when change in [:floor_plan_changed, :locations_changed],
+    do: {:noreply, reload_lists(socket)}
+
+  def handle_info({LiveEdits, :items, _event}, socket), do: {:noreply, reload_lists(socket)}
+
   @impl true
   def handle_event("select_floor", %{"id" => id}, socket) do
+    socket = reload_lists(socket)
+
     if Enum.any?(socket.assigns.floors, &(&1.id == id)) do
       {:noreply, push_patch(socket, to: locations_floor_path(id))}
     else
@@ -495,8 +499,37 @@ defmodule PinventoryWeb.LocationsLive do
     socket
   end
 
-  defp apply_selected_floor(socket, floor) do
-    assign(socket, :selected_floor, FloorPlans.get_floor!(floor.id))
+  defp apply_selected_floor(socket, floor), do: assign(socket, :selected_floor, floor)
+
+  defp load_lists(socket) do
+    floors = FloorPlans.list_floors()
+
+    socket
+    |> assign(:floors, floors)
+    |> assign(
+      :placement_by_location,
+      if(floors != [], do: FloorPlans.placement_index(), else: %{})
+    )
+    |> stream(:locations, Locations.list_with_item_counts_and_placements(), reset: true)
+  end
+
+  # Keeps the selected floor when it still exists, and otherwise moves to the
+  # first floor, like opening a floor URL that is gone.
+  defp reload_lists(socket) do
+    socket = load_lists(socket)
+    selected = socket.assigns.selected_floor
+    floors = socket.assigns.floors
+
+    case selected && Enum.find(floors, &(&1.id == selected.id)) do
+      nil when floors == [] ->
+        socket |> assign(:selected_floor, nil) |> push_patch(to: ~p"/locations")
+
+      nil ->
+        fallback_to_floor(socket, hd(floors).id)
+
+      floor ->
+        apply_selected_floor(socket, floor)
+    end
   end
 
   defp locations_floor_path(floor_id), do: ~p"/locations/#{floor_id}"

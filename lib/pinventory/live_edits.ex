@@ -8,9 +8,17 @@ defmodule Pinventory.LiveEdits do
   `{Pinventory.LiveEdits, record, event}`. The message carries no data:
   the page reads the record again, so the database stays the one source of
   truth.
+
+  Pages that list records subscribe to the list instead: `:items` hears
+  every item save and delete, and `:invites` every invite change.
   """
 
-  @type subject :: {:item, Ecto.UUID.t()} | {:location, Ecto.UUID.t()} | :naming_convention
+  @type subject ::
+          {:item, Ecto.UUID.t()}
+          | {:location, Ecto.UUID.t()}
+          | :naming_convention
+          | :items
+          | :invites
   @type event :: :saved | :deleted
 
   @spec subscribe(subject()) :: :ok | {:error, term()}
@@ -21,6 +29,13 @@ defmodule Pinventory.LiveEdits do
   only after the write has committed, so subscribers read the new data.
   """
   @spec broadcast(subject(), event()) :: :ok | {:error, term()}
+  def broadcast({:item, _id} = record, event) when event in [:saved, :deleted] do
+    with :ok <-
+           Phoenix.PubSub.broadcast(Pinventory.PubSub, topic(record), {__MODULE__, record, event}) do
+      Phoenix.PubSub.broadcast(Pinventory.PubSub, topic(:items), {__MODULE__, :items, event})
+    end
+  end
+
   def broadcast(record, event) when event in [:saved, :deleted] do
     Phoenix.PubSub.broadcast(Pinventory.PubSub, topic(record), {__MODULE__, record, event})
   end
@@ -28,5 +43,5 @@ defmodule Pinventory.LiveEdits do
   defp topic({kind, id}) when kind in [:item, :location] and is_binary(id),
     do: "live_edits:#{kind}:#{id}"
 
-  defp topic(:naming_convention), do: "live_edits:naming_convention"
+  defp topic(list) when list in [:naming_convention, :items, :invites], do: "live_edits:#{list}"
 end

@@ -136,6 +136,104 @@ defmodule PinventoryWeb.UserLive.InvitesTest do
     assert has_element?(view, "#settings-account")
   end
 
+  describe "invites changed elsewhere" do
+    test "a new invite shows up, and used or revoked ones leave", %{conn: conn} do
+      {used, token} = invite_fixture()
+      {revoked, _token} = invite_fixture()
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+
+      {new, _token} = invite_fixture()
+
+      {:ok, user} =
+        Accounts.register_user_with_invite(
+          token,
+          valid_user_password_attributes(%{email: used.email})
+        )
+
+      {:ok, _} = Accounts.revoke_invite(revoked.id)
+
+      assert has_element?(view, "#invites-#{new.id}")
+      refute has_element?(view, "#invites-#{used.id}")
+      refute has_element?(view, "#invites-#{revoked.id}")
+      assert has_element?(view, "#users-#{user.id}")
+    end
+
+    test "an invite leaves the list when it expires", %{conn: conn} do
+      {invite, _token} = invite_fixture()
+      soon = DateTime.add(DateTime.utc_now(:second), 1)
+      Pinventory.Repo.update!(Ecto.Changeset.change(invite, expires_at: soon))
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+      assert has_element?(view, "#invites-#{invite.id}")
+
+      Process.sleep(DateTime.diff(soon, DateTime.utc_now(), :millisecond) + 100)
+
+      refute has_element?(view, "#invites-#{invite.id}")
+    end
+
+    test "revoking an invite used without notice reloads the list", %{conn: conn} do
+      {invite, _token} = invite_fixture()
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+
+      Pinventory.Repo.update!(
+        Ecto.Changeset.change(invite, revoked_at: DateTime.utc_now(:second))
+      )
+
+      view |> element("#revoke-invite-#{invite.id}") |> render_click()
+
+      assert render(view) =~ "Could not revoke invite."
+      refute has_element?(view, "#invites-#{invite.id}")
+    end
+
+    test "the new invite link leaves when another tab revokes that invite", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+
+      view
+      |> form("#generate-invite-form", invite: %{email: unique_user_email()})
+      |> render_submit()
+
+      [invite] = Accounts.list_pending_invites()
+
+      {:ok, other_tab, _html} = live(conn, ~p"/user/settings/users")
+      other_tab |> element("#revoke-invite-#{invite.id}") |> render_click()
+
+      refute has_element?(view, "#invites-#{invite.id}")
+      refute has_element?(view, "#latest-invite")
+    end
+
+    test "the new invite link leaves when someone registers with it", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+      email = unique_user_email()
+      view |> form("#generate-invite-form", invite: %{email: email}) |> render_submit()
+
+      [_, token] =
+        Regex.run(~r{/user/invite/([^"]+)"}, render(element(view, "#latest-invite-url")))
+
+      {:ok, _user} =
+        Accounts.register_user_with_invite(token, valid_user_password_attributes(%{email: email}))
+
+      refute has_element?(view, "#latest-invite")
+    end
+
+    test "the new invite link leaves when that invite expires", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+
+      view
+      |> form("#generate-invite-form", invite: %{email: unique_user_email()})
+      |> render_submit()
+
+      [invite] = Accounts.list_pending_invites()
+      soon = DateTime.add(DateTime.utc_now(:second), 1)
+      Pinventory.Repo.update!(Ecto.Changeset.change(invite, expires_at: soon))
+      invite_fixture()
+      assert has_element?(view, "#latest-invite")
+
+      Process.sleep(DateTime.diff(soon, DateTime.utc_now(), :millisecond) + 100)
+
+      refute has_element?(view, "#invites-#{invite.id}")
+      refute has_element?(view, "#latest-invite")
+    end
+  end
+
   describe "after sudo mode ends on an open page" do
     setup %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/user/settings/users")

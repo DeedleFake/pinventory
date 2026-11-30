@@ -3,6 +3,7 @@ defmodule PinventoryWeb.ItemsLive do
 
   alias Pinventory.Audit
   alias Pinventory.Items
+  alias Pinventory.LiveEdits
   alias Pinventory.Locations
 
   import PinventoryWeb.AuditHelpers, only: [last_stock_label: 1]
@@ -105,31 +106,58 @@ defmodule PinventoryWeb.ItemsLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    location_options =
-      Locations.list()
-      |> Enum.map(&{&1.name, &1.id})
+    if connected?(socket) do
+      Locations.subscribe()
+      LiveEdits.subscribe(:items)
+    end
 
     {:ok,
      socket
      |> assign(:page_title, "Items")
-     |> assign(:location_options, location_options)
      |> assign(:filter_active?, false)
      |> assign(:last_stock_by_item, %{})}
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, _uri, socket), do: {:noreply, apply_params(socket, params)}
+
+  @impl true
+  def handle_info({:locations_changed, _by}, socket) do
+    {:noreply, apply_params(socket, socket.assigns.params)}
+  end
+
+  def handle_info({LiveEdits, :items, _event}, socket) do
+    {:noreply, apply_params(socket, socket.assigns.params)}
+  end
+
+  defp apply_params(socket, params) do
+    location_options = Enum.map(Locations.list(), &{&1.name, &1.id})
+
+    if missing_location?(params["location"], location_options) do
+      query = to_query(Map.delete(params, "location"))
+      push_patch(socket, to: ~p"/?#{query}", replace: true)
+    else
+      socket
+      |> assign(:params, params)
+      |> assign(:location_options, location_options)
+      |> load_items(params)
+    end
+  end
+
+  defp missing_location?(location, location_options) do
+    blank_to_nil(location) != nil and
+      not Enum.any?(location_options, fn {_name, id} -> id == location end)
+  end
+
+  defp load_items(socket, params) do
     items = Items.list_items(list_opts(params))
     last_stock_by_item = Audit.latest_stock_changes_for_items(Enum.map(items, & &1.id))
 
-    socket =
-      socket
-      |> stream(:items, items, reset: true)
-      |> assign(:query, to_form(params))
-      |> assign(:filter_active?, filter_active?(params))
-      |> assign(:last_stock_by_item, last_stock_by_item)
-
-    {:noreply, socket}
+    socket
+    |> stream(:items, items, reset: true)
+    |> assign(:query, to_form(params))
+    |> assign(:filter_active?, filter_active?(params))
+    |> assign(:last_stock_by_item, last_stock_by_item)
   end
 
   @impl true

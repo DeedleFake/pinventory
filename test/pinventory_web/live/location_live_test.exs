@@ -213,6 +213,32 @@ defmodule PinventoryWeb.LocationLiveTest do
     assert Locations.get!(garage.id).name == "Garage"
   end
 
+  test "items moved away elsewhere leave the list, and Delete opens", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, garage} = Locations.create(scope, %{name: "Garage"})
+    {:ok, shed} = Locations.create(scope, %{name: "Shed"})
+    {:ok, drill} = Items.create_item(scope, %{name: "Drill"}, %{garage.id => 2})
+    {:ok, view, _html} = live(conn, ~p"/location/#{garage.id}")
+
+    {:ok, _} = Items.move_stock(scope, drill.id, garage.id, shed.id, 2)
+
+    assert has_element?(view, "#location-items-empty")
+    view |> element("#location-delete") |> render_click()
+    assert has_element?(view, "#location-delete-modal")
+  end
+
+  test "an item stocked here elsewhere joins the list", %{conn: conn, scope: scope} do
+    {:ok, garage} = Locations.create(scope, %{name: "Garage"})
+    {:ok, view, _html} = live(conn, ~p"/location/#{garage.id}")
+
+    {:ok, _} = Items.create_item(scope, %{name: "Rake"}, %{garage.id => 1})
+
+    assert has_element?(view, "#location-items", "Rake")
+    assert has_element?(view, "#location-delete:disabled")
+  end
+
   test "enables delete when the location is empty", %{conn: conn, scope: scope} do
     {:ok, empty} = Locations.create(scope, %{name: "Empty"})
 

@@ -10,6 +10,7 @@ defmodule Pinventory.Accounts do
   """
 
   import Ecto.Query, warn: false
+  alias Pinventory.LiveEdits
   alias Pinventory.Repo
 
   alias Pinventory.Accounts.{
@@ -206,6 +207,7 @@ defmodule Pinventory.Accounts do
                     {:error, err_changeset}
                 end
               end)
+              |> tap(&broadcast_invites/1)
             else
               {:error, changeset}
             end
@@ -266,8 +268,12 @@ defmodule Pinventory.Accounts do
     {changeset, plain_token} = Invite.build(attrs)
 
     case Repo.insert(changeset) do
-      {:ok, invite} -> {:ok, invite, plain_token}
-      {:error, changeset} -> {:error, changeset}
+      {:ok, invite} ->
+        broadcast_invites({:ok, invite})
+        {:ok, invite, plain_token}
+
+      {:error, changeset} ->
+        {:error, changeset}
     end
   end
 
@@ -324,7 +330,10 @@ defmodule Pinventory.Accounts do
 
   def revoke_invite(%Invite{} = invite) do
     if Invite.pending?(invite) do
-      Repo.update(Invite.revoke_changeset(invite))
+      invite
+      |> Invite.revoke_changeset()
+      |> Repo.update()
+      |> tap(&broadcast_invites/1)
     else
       {:error, :not_pending}
     end
@@ -336,6 +345,9 @@ defmodule Pinventory.Accounts do
       invite -> revoke_invite(invite)
     end
   end
+
+  defp broadcast_invites({:ok, _}), do: LiveEdits.broadcast(:invites, :saved)
+  defp broadcast_invites(_error), do: :ok
 
   @doc """
   Builds the relative registration path for an invite token.
