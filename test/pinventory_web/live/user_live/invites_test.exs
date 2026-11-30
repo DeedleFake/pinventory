@@ -183,6 +183,55 @@ defmodule PinventoryWeb.UserLive.InvitesTest do
       assert render(view) =~ "Could not revoke invite."
       refute has_element?(view, "#invites-#{invite.id}")
     end
+
+    test "the new invite link leaves when another tab revokes that invite", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+
+      view
+      |> form("#generate-invite-form", invite: %{email: unique_user_email()})
+      |> render_submit()
+
+      [invite] = Accounts.list_pending_invites()
+
+      {:ok, other_tab, _html} = live(conn, ~p"/user/settings/users")
+      other_tab |> element("#revoke-invite-#{invite.id}") |> render_click()
+
+      refute has_element?(view, "#invites-#{invite.id}")
+      refute has_element?(view, "#latest-invite")
+    end
+
+    test "the new invite link leaves when someone registers with it", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+      email = unique_user_email()
+      view |> form("#generate-invite-form", invite: %{email: email}) |> render_submit()
+
+      [_, token] =
+        Regex.run(~r{/user/invite/([^"]+)"}, render(element(view, "#latest-invite-url")))
+
+      {:ok, _user} =
+        Accounts.register_user_with_invite(token, valid_user_password_attributes(%{email: email}))
+
+      refute has_element?(view, "#latest-invite")
+    end
+
+    test "the new invite link leaves when that invite expires", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/user/settings/users")
+
+      view
+      |> form("#generate-invite-form", invite: %{email: unique_user_email()})
+      |> render_submit()
+
+      [invite] = Accounts.list_pending_invites()
+      soon = DateTime.add(DateTime.utc_now(:second), 1)
+      Pinventory.Repo.update!(Ecto.Changeset.change(invite, expires_at: soon))
+      invite_fixture()
+      assert has_element?(view, "#latest-invite")
+
+      Process.sleep(DateTime.diff(soon, DateTime.utc_now(), :millisecond) + 100)
+
+      refute has_element?(view, "#invites-#{invite.id}")
+      refute has_element?(view, "#latest-invite")
+    end
   end
 
   describe "after sudo mode ends on an open page" do
