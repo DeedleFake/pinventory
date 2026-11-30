@@ -41,10 +41,10 @@ defmodule Pinventory.MixProject do
   # Type `mix help deps` for examples and options.
   defp deps do
     [
-      {:argon2_elixir, "~> 4.0"},
+      {:argon2_elixir, "~> 5.0"},
       {:wax_, "~> 0.7.0"},
       {:mdex, "~> 0.14.3"},
-      {:phantom_mcp, "~> 0.7.3"},
+      {:phantom_mcp, "~> 0.8.0"},
       {:phoenix, "~> 1.8.1"},
       {:phoenix_ecto, "~> 4.5"},
       {:ecto_sql, "~> 3.13"},
