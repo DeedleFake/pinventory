@@ -697,6 +697,7 @@ defmodule PinventoryWeb.UserLive.Settings do
     |> assign(:page_title, "Users")
     |> stream(:invites, invites, reset: true)
     |> stream(:users, Accounts.list_users(), reset: true)
+    |> keep_latest_invite_if_pending(invites)
     |> schedule_invite_expiry(invites)
   end
 
@@ -704,6 +705,14 @@ defmodule PinventoryWeb.UserLive.Settings do
     socket
     |> assign(:page_title, "Activity")
     |> assign(:activity_edits, Audit.list_recent_edits(limit: 50))
+  end
+
+  defp keep_latest_invite_if_pending(socket, invites) do
+    if Enum.any?(invites, &(&1.id == socket.assigns.latest_invite_id)) do
+      socket
+    else
+      assign(socket, latest_url: nil, latest_email: nil, latest_invite_id: nil)
+    end
   end
 
   defp schedule_invite_expiry(socket, []), do: assign(socket, :invite_expiry_ref, nil)
