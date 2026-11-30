@@ -41,12 +41,12 @@ Each feature file starts with an H1 and one paragraph. Then exactly four H2 sect
 
 ## Features
 
-- [Log in](./log-in.md) covers password login, passkey button presence, closed registration, and failed credentials.
-- [Items](./items.md) covers list, create, stock and bad quantities, notes, live saves from other people and agents with per-section warnings, letters-in-order search, the location filter, and persistence.
+- [Log in](./log-in.md) covers password login, passkey login and its prompt edge cases, the sudo prompt, closed registration, and failed credentials.
+- [Items](./items.md) covers list, create, stock and bad quantities, notes, leave prompts, live saves from other people and agents with per-section warnings, locations and list rows that change elsewhere, letters-in-order search, the location filter, and persistence.
 - [Naming convention](./naming-convention.md) covers the shared Markdown editor (toolbar, Format, preview scroll sync), save, history and restore, live saves from other people, and the read-only panel on item pages.
-- [Locations](./locations.md) covers add, open, rename, live renames from other people with the name warning, and the per-location item list.
+- [Locations](./locations.md) covers add, open, rename, live renames from other people with the name warning, and the list and per-location item list staying current.
 - [Floor plan](./floor-plan.md) covers optional multi-floor walls, gaps, impassable areas, pins, list badges, and delete-plan.
 - [Delete](./delete.md) covers type-the-name item delete and empty-only location delete.
-- [Settings](./settings.md) covers sudo settings tabs, passkeys on Account, invite minting, revoke, and accept, and the activity feed.
+- [Settings](./settings.md) covers sudo settings tabs, passkeys on Account, invite minting, revoke, accept, and expiry with the live Users list, and the activity feed.
 - [Agent access](./agent-access.md) covers the MCP server URL and API tokens on Account (create, roll, revoke), and the MCP endpoint at `/mcp` that agents call with them.
 - [PWA](./pwa.md) covers the manifest, favicons and icons, installability, the service worker and offline page, and the light, dark and system theme toggle with its theme-color tags.

@@ -50,6 +50,9 @@ Browser (Chromium over CDP, persistent until cleanup):
   browser goto <path>
   browser click <selector>
   browser click-confirm <selector>
+  browser click-dismiss <selector>
+  browser back
+  browser back-confirm
   browser click-at <selector> <x> <y>
   browser click-box <selector> <fx> <fy>
   browser box <selector>
@@ -434,10 +437,42 @@ async function cmdCleanup() {
   console.log(`ok artifacts kept at ${ARTIFACTS_DIR}`);
 }
 
+// A confirm dialog the page opens after a command has returned (a server
+// push, not the click itself) stays open with no CDP client to answer it.
+// That tab then answers nothing, CDP cannot dismiss the dialog, and
+// connectOverCDP hangs on it. Close any tab that does not answer within 3s,
+// and say so; the next command on that tab number opens a fresh tab.
+async function closeStuckTabs(cdpPort) {
+  const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+  const pages = (await res.json()).filter((t) => t.type === "page" && t.webSocketDebuggerUrl);
+  for (const target of pages) {
+    const answered = await new Promise((resolve) => {
+      const ws = new WebSocket(target.webSocketDebuggerUrl);
+      const done = (value) => {
+        clearTimeout(timer);
+        ws.close();
+        resolve(value);
+      };
+      const timer = setTimeout(() => done(false), 3000);
+      ws.onopen = () =>
+        ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "1" } }));
+      ws.onmessage = (event) => {
+        if (JSON.parse(event.data).id === 1) done(true);
+      };
+      ws.onerror = () => done(true);
+    });
+    if (!answered) {
+      await fetch(`http://127.0.0.1:${cdpPort}/json/close/${target.id}`);
+      console.log(`warn closed ${target.url}: it stopped answering, likely a dialog left open by an earlier command`);
+    }
+  }
+}
+
 async function withPage(fn) {
   const state = loadState();
   const tab = positiveInt("PINVENTORY_TAB");
   const person = await personBrowser(state, positiveInt("PINVENTORY_PERSON"));
+  await closeStuckTabs(person.cdpPort);
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${person.cdpPort}`);
   try {
     const context = browser.contexts()[0];
@@ -565,9 +600,10 @@ async function cmdBrowser(args) {
     return;
   }
 
-  if (action === "click-confirm") {
+  if (action === "click-confirm" || action === "click-dismiss") {
+    const accept = action === "click-confirm";
     const selector = rest.join(" ").trim();
-    if (!selector) throw new Error("browser click-confirm <selector>");
+    if (!selector) throw new Error(`browser ${action} <selector>`);
     await withPage(async (page) => {
       const dialog = page.waitForEvent("dialog", { timeout: 5000 });
       const click = page.click(selector, { noWaitAfter: true });
@@ -577,9 +613,27 @@ async function cmdBrowser(args) {
         throw new Error(`no confirm dialog after clicking ${selector}`);
       }
       const message = shown.message();
-      await shown.accept();
+      await (accept ? shown.accept() : shown.dismiss());
       await click;
-      console.log(`ok accepted "${message}" after clicking ${selector}`);
+      console.log(`ok ${accept ? "accepted" : "dismissed"} "${message}" after clicking ${selector}`);
+    });
+    return;
+  }
+
+  if (action === "back" || action === "back-confirm") {
+    const accept = action === "back-confirm";
+    await withPage(async (page) => {
+      let message = null;
+      page.on("dialog", async (dialog) => {
+        message = dialog.message();
+        await (accept ? dialog.accept() : dialog.dismiss());
+      });
+      await page.goBack({ waitUntil: "commit", timeout: 5000 }).catch(() => null);
+      // LiveView asks on its own popstate handler, after the history step.
+      await page.waitForTimeout(500);
+      if (accept && message === null) throw new Error("no confirm dialog after Back");
+      if (message === null) console.log(`ok back ${page.url()}`);
+      else console.log(`ok ${accept ? "accepted" : "dismissed"} "${message}" after Back, now ${page.url()}`);
     });
     return;
   }
