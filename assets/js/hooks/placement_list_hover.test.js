@@ -3,6 +3,7 @@ import {describe, it} from "node:test"
 import {
   findListRow,
   findPlacementGroup,
+  keepHoverClasses,
   listRowSelector,
   placementGroupSelector,
   setCanvasHover,
@@ -115,5 +116,30 @@ describe("listRowSelector + findListRow + setCanvasHover", () => {
     assert.equal(setCanvasHover(row, true), true)
     assert.equal(row.classList.contains("is-canvas-hover"), true)
     assert.equal(setCanvasHover(row, false), false)
+  })
+})
+
+describe("keepHoverClasses", () => {
+  it("keeps a hover highlight through a patch that rewrites the class", () => {
+    const group = fakeEl({class: "placement-group is-list-hover"})
+    const row = fakeEl({class: "list-row is-canvas-hover"})
+    const patchedGroup = fakeEl({class: "placement-group is-selected"})
+    const patchedRow = fakeEl({class: "list-row"})
+
+    keepHoverClasses(group, patchedGroup)
+    keepHoverClasses(row, patchedRow)
+
+    assert.equal(patchedGroup.classList.contains("is-list-hover"), true)
+    assert.equal(patchedGroup.classList.contains("is-selected"), true)
+    assert.equal(patchedRow.classList.contains("is-canvas-hover"), true)
+  })
+
+  it("adds nothing to an element that was not highlighted", () => {
+    const patched = fakeEl({class: "placement-group"})
+
+    keepHoverClasses(fakeEl({class: "placement-group"}), patched)
+    keepHoverClasses({nodeType: 3}, fakeEl())
+
+    assert.equal(patched.classList.contains("is-list-hover"), false)
   })
 })

@@ -1,6 +1,6 @@
 ---
 name: verify-client-hooks
-description: Model-check Pinventory's browser-side state machines (FloorPlanCanvas Space panning and drawing drafts, FloorRailSort drag reordering, PlacementListHover and PlacementCanvasHover highlights, the convention page's .ScrollSync hook, Settings' .ClipboardCopy hook, the theme script across tabs, and the service worker's caches), using a TLA+ model whose guard settings are read from the code. Use when a change touches assets/js/hooks/floor_plan_canvas.js, floor_rail_sort.js, placement_list_hover.js, the colocated .ScrollSync or .ClipboardCopy hooks, the theme script in root.html.heex, priv/static/sw.js, the floor rail markup, or the wall_gapped handler, or when running /verify-client-hooks.
+description: Model-check Pinventory's browser-side state machines (FloorPlanCanvas Space panning and drawing drafts, FloorRailSort drag reordering, PlacementListHover and PlacementCanvasHover highlights, the convention page's .ScrollSync hook, Settings' ClipboardCopy hook, the theme script across tabs, and the service worker's caches), using a TLA+ model whose guard settings are read from the code. Use when a change touches assets/js/hooks/floor_plan_canvas.js, floor_rail_sort.js, placement_list_hover.js, the colocated .ScrollSync hook, assets/js/hooks/clipboard_copy.js, the theme script in root.html.heex, priv/static/sw.js, the floor rail markup, or the wall_gapped handler, or when running /verify-client-hooks.
 ---
 
 # Verify client hooks
@@ -31,7 +31,7 @@ There is one run per machine, picked by the model's `Region` constant:
 - `rail`: `FloorRailSort`'s drag order against the server's floor order.
 - `hover`: the `.is-list-hover` highlight that `PlacementListHover` and `PlacementCanvasHover` add by hand.
 - `scroll`: the `.ScrollSync` hook's scroll and input listeners on `/naming-convention`.
-- `copy`: the `.ClipboardCopy` hook's "Copied" state and reset timer in Settings.
+- `copy`: the `ClipboardCopy` hook's "Copied" state and reset timer in Settings.
 - `theme`: the theme script in `root.html.heex`, with two tabs open.
 - `sw`: `priv/static/sw.js` across a deploy that bumps `VERSION`.
 
@@ -70,9 +70,9 @@ The script prints `code facts` first. Each is a model constant read from the cod
 | `GapErrorShown` | a `put_flash` in the `wall_gapped` handler's `{:error, _}` branch. FALSE today |
 | `PatchReordersRail` | rail rows keyed by `id={"floor-rail-item-#{floor.id}"}`, so a patch moves them to the server's order |
 | `DragFollowsPatch` | an `updated()` in `floor_rail_sort.js`. FALSE today |
-| `UpdateReapplies` | an `updated()` in `placement_list_hover.js` that calls `setListHover` or `setCanvasHover`. FALSE today |
+| `PatchKeepsHover` | `app.js` passing `keepHoverClasses` as the LiveSocket's `dom.onBeforeElUpdated`, and `keepHoverClasses` in `placement_list_hover.js` adding `HOVER_CLASSES`, which include `is-list-hover`, to the patched element |
 | `ListenersInsideHook` | `convention-text` and `convention-preview` after `phx-hook=".ScrollSync"` and before the next hook, or a `removeEventListener("scroll"` in its `destroyed()` |
-| `CopyChecksDestroyed` | a `this.destroyed` or `isConnected` check in `.ClipboardCopy`'s `copy()`. FALSE today |
+| `CopyChecksDestroyed` | a `this.destroyed` or `isConnected` check in `clipboard_copy.js`'s `copy()` |
 | `StorageListener` | a `storage` listener for `phx:theme` that calls `setTheme` |
 | `NavigateNetworkFirst` | `sw.js` answering `request.mode === "navigate"` with `fetch(request).catch(...)` |
 | `ActivateDeletesOld` | `sw.js`'s `activate` deleting caches whose name is not `CACHE` |
@@ -95,16 +95,16 @@ When a rule fails:
 | `gap` | someone erases it | another page's `wall_erased`; `syncFromEl` does not clear `draftGap` for wall changes |
 | `rail` | pointerdown, slot moves, drop, Escape | `onPointerDown` saves `originalOrder`; `reorderSlotToward`; `finishDrag({commit: true})` pushes `reorder_floors` only when the order differs from `originalOrder`; `finishDrag({commit: false})` calls `restoreOrder(originalOrder)` |
 | `rail` | someone else reorders | another page's `reorder_floors`; the notice patches the rail. `FloorPlans.reorder_floors/1` refuses only a different set of floors, and that change sends its own notice, so a refusal is not a separate step |
-| `hover` | pointerover, pointerout, re-render | `setListHover`/`setCanvasHover`; pointerover on the same id returns early; a patch rewrites the group's `class` attribute and drops the hand-added class, and `updated()` only clears `hoveredId` when the group is gone |
+| `hover` | pointerover, pointerout, re-render | `setListHover`/`setCanvasHover`; pointerover on the same id returns early; a patch rewrites the group's `class` attribute from the server's HTML, and `keepHoverClasses` carries the hover classes onto it |
 | `scroll` | mount, destroy | `mounted()` adds `scroll` and `input` listeners to the panes; `destroyed()` disconnects the observers |
-| `copy` | click, clipboard resolves, timer, destroy | `copy()` awaits `navigator.clipboard.writeText` and then calls `show()`, which arms `resetTimer`; `destroyed()` clears it |
+| `copy` | click, clipboard resolves, timer, destroy | `copy()` awaits `navigator.clipboard.writeText` and then calls `show()`, which arms `resetTimer`, only while the button is connected; `destroyed()` clears it |
 | `theme` | set, deliver | `setTheme` writes `localStorage` and `data-theme`; other tabs get a `storage` event |
 | `sw` | deploy, install and activate, navigation | a new `VERSION`; `install` precaches and `activate` deletes other `pinventory-` caches; `fetch` for navigations |
 
 ## Bounds and assumptions
 
 - One hook instance per run. `pan`: one blur. `draft`, `gap`, `hover`: one remote change or re-render. `rail`: two floors, one remote reorder. `scroll`: two mounts. `theme`: two tabs, two changes. `sw`: one deploy, one navigation.
-- `hover` assumes LiveView's patch rewrites the placement group's `class` attribute from the server's HTML, which drops classes added by hand. The hook's own comment says `JS.add_class` across morphs is unreliable. This was not reproduced in a browser.
+- `hover` assumes LiveView's patch rewrites the placement group's `class` attribute from the server's HTML, which drops classes added by hand unless `dom.onBeforeElUpdated` adds them back. The hook's own comment says `JS.add_class` across morphs is unreliable. This was not reproduced in a browser.
 - `rail` assumes a patch during a drag moves the keyed rows, including the dragged one, as morphdom does.
 
 ## Not covered
@@ -124,20 +124,19 @@ Each finding is in `KNOWN_FINDINGS` in the script, as `run:rule`.
 - `draft:NoSilentDraftLoss`. The user is extending a location's polygon and has clicked points. Someone else saves that location's polygon. The patch changes `data-existing-points`, and `syncFromEl` clears the draft with no message.
 - `gap:NoSilentDraftLoss`. The user pins a gap on a wall. Someone else erases the wall. The draft stays on screen. The user finishes the cut: `wall_gapped` gets `{:error, _}` from `cut_wall_gap/4`, the handler returns the socket unchanged, and nothing says why the gap did not appear.
 - `rail:RailMatchesServer`. The user starts dragging a floor in the rail. Someone else reorders the floors, and the patch moves the rows to the new order. The user presses Escape, or drops the floor back where it started: `restoreOrder(originalOrder)` puts back the order from pointerdown, or nothing is pushed. The rail now shows the old order while the server has the new one, and no diff comes to fix it until another change.
-- `hover:HighlightMatchesHover`. The user hovers a row in the placement list, and its placement lights up. Any patch to the page (a save elsewhere) rewrites the group's `class` and drops `.is-list-hover`. `hoveredId` is still set, so moving within the row returns early and the highlight stays off until the pointer leaves and comes back.
-- `copy:NothingRunsAfterDestroy`. The user clicks a copy button in Settings and switches tabs before the clipboard write resolves. `destroyed()` clears a timer that was not armed yet. Then `show("copied")` writes to the detached node and arms a new reset timer. This is harmless today.
 
 ## Coverage
 
-Sync commit: `f2154b6fd6e95309198b2a5aa338521208772306`
+Sync commit: `1ca04629c3f3857c9965a0b7cb7b4cfef9223d4a`
 
 Move the sync commit forward only after you confirm, at the new commit, that the model and the code facts still describe the code below. The script lists covered files changed since the sync commit.
 
 - `assets/js/hooks/floor_plan_canvas.js`: `mounted`, `updated`, `syncFromEl`, `handleKeyDown`, `handleKeyUp`, `handleGapClick`, `pinGapAt`, `clearGapDraft`, `clearPolygonDraft`
 - `assets/js/hooks/floor_rail_sort.js`: `mounted`, `finishDrag`, `restoreOrder`, `currentOrder`, `cleanupDrag`
-- `assets/js/hooks/placement_list_hover.js`: `PlacementListHover`, `PlacementCanvasHover`
+- `assets/js/hooks/placement_list_hover.js`: `PlacementListHover`, `PlacementCanvasHover`, `keepHoverClasses`
+- `assets/js/app.js`: the LiveSocket's `dom.onBeforeElUpdated`
 - `lib/pinventory_web/live/floor_plan_live.ex`: the floor rail markup, `handle_event/3` for `wall_gapped` and `reorder_floors`
 - `lib/pinventory_web/live/naming_convention_live.ex`: the `.ScrollSync` hook and the `convention-panes` markup
-- `lib/pinventory_web/live/user_live/settings.ex`: the `.ClipboardCopy` hook
+- `assets/js/hooks/clipboard_copy.js`: `copy`, `show`, `destroyed`
 - `lib/pinventory_web/components/layouts/root.html.heex`: the theme script
 - `priv/static/sw.js`: `install`, `activate`, `fetch`

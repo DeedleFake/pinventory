@@ -17,7 +17,7 @@ TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 # passes it.
 KNOWN_FINDINGS=(
   pan:PanOnlyWhileSpaceDown draft:NoSilentDraftLoss gap:NoSilentDraftLoss
-  rail:RailMatchesServer hover:HighlightMatchesHover copy:NothingRunsAfterDestroy
+  rail:RailMatchesServer
 )
 RUNS=(pan draft gap rail hover scroll copy theme sw)
 RULES_pan=(PanOnlyWhileSpaceDown)
@@ -57,6 +57,7 @@ if command -v sha256sum >/dev/null; then sum=$(sha256sum "$JAR" | cut -d' ' -f1)
 # anchor FILE REGEX: TRUE when REGEX (Perl, /s) matches FILE.
 anchor() { perl -0777 -ne "exit(/$2/s ? 0 : 1)" "$ROOT/$1" && echo TRUE || echo FALSE; }
 either() { [[ $1 == TRUE || $2 == TRUE ]] && echo TRUE || echo FALSE; }
+both() { [[ $1 == TRUE && $2 == TRUE ]] && echo TRUE || echo FALSE; }
 
 # Code facts. A FALSE means the guard is missing, or the code moved and the
 # regex needs updating. SKILL.md says how to tell.
@@ -65,7 +66,7 @@ RAIL=assets/js/hooks/floor_rail_sort.js
 HOVER=assets/js/hooks/placement_list_hover.js
 FLOOR_LIVE=lib/pinventory_web/live/floor_plan_live.ex
 CONVENTION=lib/pinventory_web/live/naming_convention_live.ex
-SETTINGS=lib/pinventory_web/live/user_live/settings.ex
+COPY=assets/js/hooks/clipboard_copy.js
 ROOT_LAYOUT=lib/pinventory_web/components/layouts/root.html.heex
 SW=priv/static/sw.js
 declare -A F
@@ -79,22 +80,25 @@ F[GapErrorShown]=$(anchor $FLOOR_LIVE '"wall_gapped",(?:(?!\n  def ).)*?\{:error
 F[PatchReordersRail]=$(anchor $FLOOR_LIVE 'id=\{"floor-rail-item-#\{floor\.id\}"\}')
 # rail: the hook has no updated(), so originalOrder stays as at pointerdown.
 F[DragFollowsPatch]=$(anchor $RAIL '\n  updated\(\)\s*\{')
-# hover: updated() only drops hoveredId when its group is gone.
-F[UpdateReapplies]=$(anchor $HOVER 'updated\(\)\s*\{(?:(?!\n  \},).)*?set(?:List|Canvas)Hover\(')
+# hover: app.js hands LiveView's onBeforeElUpdated to keepHoverClasses, which
+# copies the hover classes onto the patched element.
+F[PatchKeepsHover]=$(both \
+  "$(anchor assets/js/app.js 'dom:\s*\{\s*onBeforeElUpdated:\s*keepHoverClasses\b')" \
+  "$(anchor $HOVER 'HOVER_CLASSES = \[[^\]]*"is-list-hover".*?export function keepHoverClasses\((?:(?!\n\}).)*?HOVER_CLASSES(?:(?!\n\}).)*?toEl\.classList\.add\(')")
 # scroll: the panes are children of the hook element, or destroyed() removes
 # the listeners.
 F[ListenersInsideHook]=$(either \
   "$(anchor $CONVENTION 'phx-hook="\.ScrollSync"(?:(?!phx-hook=|<\/script>).)*?id="convention-text"(?:(?!phx-hook=|<\/script>).)*?id="convention-preview"')" \
   "$(anchor $CONVENTION 'name="\.ScrollSync"(?:(?!<\/script>).)*?destroyed\(\)\s*\{(?:(?!\n          \},).)*?removeEventListener\("scroll"')")
 # copy: copy() awaits the clipboard and then calls show() unconditionally.
-F[CopyChecksDestroyed]=$(anchor $SETTINGS 'async copy\(value\)\s*\{(?:(?!\n          \},).)*?(?:this\.destroyed|isConnected)')
+F[CopyChecksDestroyed]=$(anchor $COPY 'async copy\(value\)\s*\{(?:(?!\n  \},).)*?(?:this\.destroyed|isConnected)')
 # theme: other tabs follow through the storage event.
 F[StorageListener]=$(anchor $ROOT_LAYOUT 'addEventListener\("storage",[^\n]*phx:theme[^\n]*setTheme')
 # sw: navigations try the network and fall back to /offline.html.
 F[NavigateNetworkFirst]=$(anchor $SW 'request\.mode === "navigate"\)\s*\{(?:(?!\n  \}).)*?respondWith\(fetch\(request\)\.catch')
 F[ActivateDeletesOld]=$(anchor $SW 'addEventListener\("activate"(?:(?!\n\}\)).)*?name !== CACHE\)\.map\(name => caches\.delete')
 FACTS=(BlurClearsSpace DraftDropNotified GapErrorShown PatchReordersRail DragFollowsPatch
-  UpdateReapplies ListenersInsideHook CopyChecksDestroyed StorageListener
+  PatchKeepsHover ListenersInsideHook CopyChecksDestroyed StorageListener
   NavigateNetworkFirst ActivateDeletesOld)
 
 echo "code facts (model constants):"
