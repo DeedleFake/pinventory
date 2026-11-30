@@ -710,8 +710,8 @@ defmodule PinventoryWeb.EditItemLive do
   end
 
   def handle_event("name_blur", _params, socket) do
-    socket = cancel_hide_suggestions(socket)
-    ref = Process.send_after(self(), :hide_name_suggestions, @hide_suggestions_ms)
+    ref = make_ref()
+    Process.send_after(self(), {:hide_name_suggestions, ref}, @hide_suggestions_ms)
 
     {:noreply, assign(socket, :hide_suggestions_ref, ref)}
   end
@@ -742,13 +742,16 @@ defmodule PinventoryWeb.EditItemLive do
     end
   end
 
+  # Picking a suggestion drops the typed name, so only other edits need a warning.
   def handle_event("select_suggestion", %{"id" => id}, socket) do
-    {:noreply,
-     socket
-     |> cancel_hide_suggestions()
-     |> clear_suggestions()
-     |> assign_dirty(false)
-     |> push_navigate(to: ~p"/item/#{id}")}
+    socket = clear_suggestions(socket)
+    to = ~p"/item/#{id}"
+
+    if section_dirty?(socket.assigns, :stock) or section_dirty?(socket.assigns, :notes) do
+      {:noreply, push_event(socket, "confirm-leave", %{to: to})}
+    else
+      {:noreply, socket |> assign_dirty(false) |> push_navigate(to: to)}
+    end
   end
 
   def handle_event("open_delete", _params, socket) do
@@ -793,6 +796,10 @@ defmodule PinventoryWeb.EditItemLive do
         end
     end
   end
+
+  def handle_event(event, _params, %{assigns: %{note_history: nil}} = socket)
+      when event in ~w(compare_versions set_diff_view),
+      do: {:noreply, socket}
 
   def handle_event("compare_versions", %{"from" => from, "to" => to}, socket) do
     {:noreply,
@@ -918,9 +925,14 @@ defmodule PinventoryWeb.EditItemLive do
   end
 
   @impl true
-  def handle_info(:hide_name_suggestions, socket) do
+  def handle_info(
+        {:hide_name_suggestions, ref},
+        %{assigns: %{hide_suggestions_ref: ref}} = socket
+      ) do
     {:noreply, clear_suggestions(socket)}
   end
+
+  def handle_info({:hide_name_suggestions, _ref}, socket), do: {:noreply, socket}
 
   def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff"}, socket) do
     {:noreply, Presence.refresh_editors(socket)}
@@ -955,7 +967,9 @@ defmodule PinventoryWeb.EditItemLive do
       |> Enum.split_with(&section_dirty?(socket.assigns, &1))
 
     reloads
-    |> Enum.reduce(socket, &load_section(&2, latest, &1))
+    |> Enum.reduce(socket, fn section, acc ->
+      acc |> load_section(latest, section) |> reload_field(section, acc.assigns)
+    end)
     |> assign(:latest, latest)
     |> assign(:conflicts, conflicts)
     |> assign(:item_edits, Audit.list_edits_for_item(latest.id))
@@ -988,6 +1002,26 @@ defmodule PinventoryWeb.EditItemLive do
         |> assign(:invalid_quantities, %{})
     end
   end
+
+  # LiveView leaves a focused field's text alone, so the browser swaps in the
+  # reloaded value itself when the field still shows the old one.
+  defp reload_field(socket, :name, before) do
+    push_event(socket, "reload-field", %{
+      id: "item_name",
+      from: current_name(before.form),
+      to: current_name(socket.assigns.form)
+    })
+  end
+
+  defp reload_field(socket, :notes, before) do
+    push_event(socket, "reload-field", %{
+      id: "item_notes",
+      from: current_notes(before) || "",
+      to: current_notes(socket.assigns) || ""
+    })
+  end
+
+  defp reload_field(socket, :stock, _before), do: socket
 
   # Who saved a section last, and that save's Activity heading.
   defp stale_by(edits, section) do
@@ -1141,13 +1175,7 @@ defmodule PinventoryWeb.EditItemLive do
     |> assign(:suggestions, [])
   end
 
-  defp cancel_hide_suggestions(socket) do
-    if ref = socket.assigns[:hide_suggestions_ref] do
-      Process.cancel_timer(ref)
-    end
-
-    assign(socket, :hide_suggestions_ref, nil)
-  end
+  defp cancel_hide_suggestions(socket), do: assign(socket, :hide_suggestions_ref, nil)
 
   defp parse_adjust_delta("1"), do: {:ok, 1}
   defp parse_adjust_delta("-1"), do: {:ok, -1}
@@ -1162,7 +1190,9 @@ defmodule PinventoryWeb.EditItemLive do
   end
 
   defp put_typed_quantity(socket, location_id, :error, raw) do
-    update(socket, :invalid_quantities, &Map.put(&1, location_id, raw))
+    socket
+    |> update(:invalid_quantities, &Map.put(&1, location_id, raw))
+    |> sync_dirty()
   end
 
   # Browser form change events send quantities[id] and _target, not phx-value-location-id.
@@ -1218,7 +1248,10 @@ defmodule PinventoryWeb.EditItemLive do
       end)
 
     notes_dirty? = current_notes(socket.assigns) != socket.assigns.item.notes
-    dirty? = name != socket.assigns.baseline_name or stock_dirty? or notes_dirty?
+
+    dirty? =
+      name != socket.assigns.baseline_name or stock_dirty? or notes_dirty? or
+        socket.assigns.invalid_quantities != %{}
 
     socket
     |> assign(:name_dirty?, name_dirty?)

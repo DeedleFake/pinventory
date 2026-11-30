@@ -288,7 +288,11 @@ defmodule PinventoryWeb.MCPRouterTest do
       before = Items.get_item!(batteries.id)
 
       %{"item" => item} =
-        call(secret, "rename_item", %{item_id: batteries.id, name: "AA batteries (Eneloop)"})[
+        call(secret, "rename_item", %{
+          item_id: batteries.id,
+          name: "AA batteries (Eneloop)",
+          read_name: "AA batteries"
+        })[
           "structuredContent"
         ]
 
@@ -306,6 +310,41 @@ defmodule PinventoryWeb.MCPRouterTest do
              ]
     end
 
+    test "refuses a rename when someone renamed the item since the agent read it", %{
+      secret: secret,
+      user: user,
+      batteries: batteries
+    } do
+      scope = user_scope_fixture(user)
+      batteries = Items.get_item!(batteries.id)
+
+      {:ok, _} =
+        Items.update_item(
+          scope,
+          batteries,
+          %{"name" => "AA batteries (Duracell)"},
+          Items.stock_map(batteries)
+        )
+
+      before = event_count()
+
+      result =
+        call(secret, "rename_item", %{
+          item_id: batteries.id,
+          name: "AA batteries (Eneloop)",
+          read_name: "AA batteries"
+        })
+
+      assert result["isError"]
+
+      assert text(result) ==
+               "The name changed since you read it. Nothing was changed. " <>
+                 "Call list_items again and ask the user whether to rename it."
+
+      assert event_count() == before
+      assert Items.get_item!(batteries.id).name == "AA batteries (Duracell)"
+    end
+
     test "refuses an unknown item or a bad name and writes nothing", %{
       secret: secret,
       batteries: batteries
@@ -313,13 +352,13 @@ defmodule PinventoryWeb.MCPRouterTest do
       before = event_count()
 
       for {args, message} <- [
-            {%{item_id: Ecto.UUID.generate(), name: "Batteries"},
+            {%{item_id: Ecto.UUID.generate(), name: "Batteries", read_name: "AA batteries"},
              "No item has that id. Call list_items for ids."},
-            {%{item_id: "batteries", name: "Batteries"},
+            {%{item_id: "batteries", name: "Batteries", read_name: "AA batteries"},
              "No item has that id. Call list_items for ids."},
-            {%{item_id: batteries.id, name: "Paper towels"},
+            {%{item_id: batteries.id, name: "Paper towels", read_name: "AA batteries"},
              "Nothing was changed: name has already been taken."},
-            {%{item_id: batteries.id, name: "A"},
+            {%{item_id: batteries.id, name: "A", read_name: "AA batteries"},
              "Nothing was changed: name should be at least 2 character(s)."}
           ] do
         result = call(secret, "rename_item", args)
@@ -483,7 +522,11 @@ defmodule PinventoryWeb.MCPRouterTest do
       towels: towels
     } do
       assert %{"location" => %{"id" => id, "name" => "Shed", "url" => url}} =
-               call(secret, "rename_location", %{location_id: garage.id, name: " Shed "})[
+               call(secret, "rename_location", %{
+                 location_id: garage.id,
+                 name: " Shed ",
+                 read_name: "Garage"
+               })[
                  "structuredContent"
                ]
 
@@ -506,6 +549,31 @@ defmodule PinventoryWeb.MCPRouterTest do
              ]
     end
 
+    test "refuses a rename when someone renamed the location since the agent read it", %{
+      secret: secret,
+      user: user,
+      garage: garage
+    } do
+      {:ok, _} = Locations.update(user_scope_fixture(user), garage, %{name: "Workshop"})
+      before = event_count()
+
+      result =
+        call(secret, "rename_location", %{
+          location_id: garage.id,
+          name: "Shed",
+          read_name: "Garage"
+        })
+
+      assert result["isError"]
+
+      assert text(result) ==
+               "The name changed since you read it. Nothing was changed. " <>
+                 "Call list_locations again and ask the user whether to rename it."
+
+      assert event_count() == before
+      assert Locations.get(garage.id).name == "Workshop"
+    end
+
     test "refuses an unknown location or a bad name and writes nothing", %{
       secret: secret,
       garage: garage
@@ -513,13 +581,14 @@ defmodule PinventoryWeb.MCPRouterTest do
       before = event_count()
 
       for {args, message} <- [
-            {%{location_id: Ecto.UUID.generate(), name: "Shed"},
+            {%{location_id: Ecto.UUID.generate(), name: "Shed", read_name: "Garage"},
              "No location has that id. Call list_locations for ids."},
-            {%{location_id: "garage", name: "Shed"},
+            {%{location_id: "garage", name: "Shed", read_name: "Garage"},
              "No location has that id. Call list_locations for ids."},
-            {%{location_id: garage.id, name: "Kitchen drawer"},
+            {%{location_id: garage.id, name: "Kitchen drawer", read_name: "Garage"},
              "Nothing was changed: name has already been taken."},
-            {%{location_id: garage.id, name: "  "}, "Nothing was changed: name can't be blank."}
+            {%{location_id: garage.id, name: "  ", read_name: "Garage"},
+             "Nothing was changed: name can't be blank."}
           ] do
         result = call(secret, "rename_location", args)
         assert result["isError"]
@@ -564,7 +633,10 @@ defmodule PinventoryWeb.MCPRouterTest do
       result = call(secret, "edit_naming_convention", %{text: "Stale", version: 0})
 
       assert result["isError"]
-      assert text(result) =~ "now at version 1, not 0. Nothing was changed."
+
+      assert text(result) =~
+               "changed since version 0 and is now at version 1. Nothing was changed."
+
       assert Pinventory.NamingConvention.current().text == "Use plurals."
     end
   end
@@ -588,6 +660,34 @@ defmodule PinventoryWeb.MCPRouterTest do
 
       [latest | _] = Audit.list_edits_for_item(towels.id, limit: 1)
       assert AuditHelpers.edit_heading(latest) =~ "#{user.email} via Claude on phone"
+    end
+
+    test "a refusal still answers when its location is deleted right after", %{
+      secret: secret,
+      user: user,
+      towels: towels
+    } do
+      scope = user_scope_fixture(user)
+      {:ok, shelf} = Locations.create(scope, %{name: "Shelf"})
+      on_exit(fn -> :telemetry.detach("delete-shelf-after-refusal") end)
+
+      :telemetry.attach(
+        "delete-shelf-after-refusal",
+        [:pinventory, :repo, :query],
+        fn _event, _measurements, %{query: query}, _config ->
+          if query == "rollback" do
+            :telemetry.detach("delete-shelf-after-refusal")
+            {:ok, _} = Locations.delete(scope, shelf)
+          end
+        end,
+        nil
+      )
+
+      result = call(secret, "change_stock", %{item_id: towels.id, location_id: shelf.id, add: -1})
+
+      assert result["isError"]
+      assert text(result) =~ "below zero: that location had 0 and has since been deleted"
+      assert Locations.get(shelf.id) == nil
     end
 
     test "refuses bad changes and writes nothing", %{

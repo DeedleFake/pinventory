@@ -540,6 +540,19 @@ defmodule PinventoryWeb.LocationLiveTest do
       assert has_element?(mine, "#location-activity-list", "Shed")
     end
 
+    test "a reloaded name reaches the field even while focused", %{
+      conn: conn,
+      sam: sam,
+      garage: garage
+    } do
+      {:ok, mine, _html} = live(conn, ~p"/location/#{garage.id}")
+      {:ok, theirs, _html} = live(log_in_user(build_conn(), sam), ~p"/location/#{garage.id}")
+
+      theirs |> form("#location-form", location: %{name: "Shed"}) |> render_submit()
+
+      assert_push_event(mine, "reload-field", %{id: "location_name", from: "Garage", to: "Shed"})
+    end
+
     test "an edited name warns, and keeping it saves on top", %{
       conn: conn,
       sam: sam,
@@ -580,6 +593,23 @@ defmodule PinventoryWeb.LocationLiveTest do
 
       assert has_element?(mine, ~s(#location_name[value="Shed"]))
       assert has_element?(mine, ~s(#location-name-section[data-name-dirty="false"]))
+    end
+
+    test "a second keep or load click after the warning closed changes nothing", %{
+      conn: conn,
+      scope: scope,
+      garage: garage
+    } do
+      {:ok, mine, _html} = live(conn, ~p"/location/#{garage.id}")
+      mine |> form("#location-form", location: %{name: "Attic"}) |> render_change()
+
+      {:ok, _} = Locations.update(scope, garage, %{name: "Shed"})
+      mine |> element("#location-name-stale-keep") |> render_click()
+      render_hook(mine, "keep_my_edits", %{})
+      render_hook(mine, "load_latest", %{})
+
+      assert has_element?(mine, ~s(#location_name[value="Attic"]))
+      assert has_element?(mine, "#location-name-hint", "was Shed")
     end
 
     test "the warning clears when the name goes back", %{conn: conn, scope: scope, garage: garage} do

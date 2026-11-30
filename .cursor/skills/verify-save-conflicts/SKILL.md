@@ -83,7 +83,7 @@ Output and counterexamples go to `tmp/verify-save-conflicts/`, one `.out` file p
 
 - `PASS <run>: ...` lists every property that held in every reachable state of that run.
 - `FAIL <run>:<property>` means a new break. Open the `.out` file it names. Its `State N:` lines are the steps, and the variables under each step show what changed.
-- `KNOWN FINDING still present` is expected for the findings below. The check exits 0 when only those fail.
+- `KNOWN FINDING still present` is expected only for entries in `KNOWN_FINDINGS`, which is empty now. The check exits 0 when only those fail.
 - `FIXED? <run>:<property> now passes` means the model no longer finds that break. Confirm the fix in the code with a test, since a code fact can flip without the bug being gone. Then remove it from `KNOWN_FINDINGS` in the script and from Findings below. The check exits 1 until you do.
 - `TOOL ERROR` means TLC did not finish. Read the `.out` file. It is usually a model syntax or type error.
 
@@ -97,16 +97,16 @@ The script prints `code facts` first, per run. Each is a model constant read fro
 
 | Constant | item | location | convention |
 |---|---|---|---|
-| `CheckMode` | `"value"` when `check_sections/3` compares `Item.changed_sections(base, current)` | `"value"` when `update/2` runs `check_name/2` first and it matches `%Location{name: ^name}` | `"revision"` when `save/3` rolls back on `newest.number != base` |
+| `CheckMode` | `"value"` when `check_sections/3` compares `Item.changed_sections(base, current)` | `"value"` when `update/2` runs `check_name/2` first and it matches `%Location{name: ^name}` | `"value"` when `save/3` rolls back when the text at version `base` differs from the newest text |
 | `CheckOnlyEdited` | `edited_sections/2` lists stock only when it changed and a field only when the changeset changes it, and `check_sections/3` filters with `&(&1 in sections)` | TRUE, one section | TRUE, one section |
 | `WritesOnlyEdited` | `Multi.update(:item, changeset)` with `changeset = change_item(item, attrs)`, and the stock fact `SyncOnlyChangedStock` | TRUE, one section | TRUE, one section |
-| `ReconcileMode` | `"value"` when `reconcile/2` pipes into `Item.changed_sections(latest)` | `"value"` when `reconcile/2` tests `latest.name == location.name` | `"revision"` when `reconcile/2` tests `newest.number == socket.assigns.base.number` |
+| `ReconcileMode` | `"value"` when `reconcile/2` pipes into `Item.changed_sections(latest)` | `"value"` when `reconcile/2` tests `latest.name == location.name` | `"value"` when `reconcile/2` tests `newest.text == socket.assigns.base.text` |
 | `ReconcileKeepsDirty` | the stock fact `ReconcileKeepsEditedStock`, and `section_dirty?/2` for `:name` and `:notes` reading `name_dirty?` and `notes_dirty?` | `reconcile/2` reloading only when `not socket.assigns.name_dirty?`, and otherwise assigning `:latest` | `reconcile/2` assigning `:stale` when `socket.assigns.dirty?` |
-| `ReconcileClearsWarning` | `reconcile/2` assigning `:conflicts` fresh each time | the `latest.name == location.name` branch assigning `:latest` to nil | FALSE: the unchanged branch returns the socket as it is |
+| `ReconcileClearsWarning` | `reconcile/2` assigning `:conflicts` fresh each time | the `latest.name == location.name` branch assigning `:latest` to nil | the `newest.text == socket.assigns.base.text` branch assigning `:base` to the newest version and `:stale` to nil |
 | `StaleNilSafe` | the `{:error, :stale}` branch calling `reconcile(Items.get_item(...))`, with a `reconcile(socket, nil)` clause | the same with `Locations.get` | TRUE, never deleted |
 | `DeleteToleratesMissing` | `Multi.delete(:item, item, stale_error_field: :id)` in `delete_item/2` | `Multi.delete(:location, location, stale_error_field: :id)` in `delete/2` | TRUE, never deleted |
 | `CheckedAgentSections` | `item`: `{name}` when `rename_item` takes a `read_name`, else `{}`. `notes`: `{notes}` when `edit_notes` passes `%{item \| notes: read_notes}` to `Items.update_item/4`, so the check compares the agent's `read_notes`, not the copy the tool fetches | `{name}` when `rename_location` takes a `read_name`, else `{}` | `{text}` when `edit_naming_convention` passes the agent's `version` to `NamingConvention.save/3` |
-| `DuplicateClickSafe` | TRUE unless `keep_my_edits` or `load_latest` assigns `:latest` to nil | FALSE when `load_latest` is `show_location(socket, socket.assigns.latest)`, which clears `:latest`, and `keep_my_edits` does the same | FALSE when `load_latest` is `show_version(socket, socket.assigns.stale)`; `keep_my_edits` assigns `:stale` to nil |
+| `DuplicateClickSafe` | TRUE unless `keep_my_edits` or `load_latest` assigns `:latest` to nil | a `handle_event/3` clause that ignores `keep_my_edits` and `load_latest` while `:latest` is nil | the same clause for a nil `:stale` |
 
 `CheckMode` and the `stock` fact `StockLock` also need `default_transaction_mode: :immediate` in `config/config.exs`, so the check and the write are one step.
 
@@ -126,22 +126,22 @@ The script prints `code facts` first, per run. Each is a model constant read fro
 | `AdjustCapsAtMax` | `max_quantity` inside `DraftStock.put/3` |
 | `LocationDeleteChecksStock` | the `:empty?` step calling `location_has_items?` in `Locations.delete/2` |
 | `StaleReloadRaises` | `Items.get_item!(` anywhere in the `{:error, :stale} ->` branch of `EditItemLive`'s save handler. FALSE means the branch uses `Items.get_item/1`, and `reconcile/2` sends a deleted item's page to the items list |
-| `ErrorNameNilSafe` | FALSE when `McpRouter.location_name/1` is `Locations.get(location_id).name` |
-| `ReconcileKeepsEditedStock` | `Enum.split_with(&section_dirty?(socket.assigns, &1))` in `EditItemLive.reconcile/2` with only the clean sections passed to `load_section/3`, and `section_dirty?(assigns, :stock)` checking `stock_total_mode != :clean`. Edited stock keeps its draft and shows the warning |
+| `ErrorNameNilSafe` | FALSE when `McpRouter.location_name/1` is `Locations.get(location_id).name`. `location_count/2` handles a deleted location |
+| `ReconcileKeepsEditedStock` | `Enum.split_with(&section_dirty?(socket.assigns, &1))` in `EditItemLive.reconcile/2` with only the clean sections passed to `load_section/3` in the `Enum.reduce/3`, and `section_dirty?(assigns, :stock)` checking `stock_total_mode != :clean`. Edited stock keeps its draft and shows the warning |
 
-`EditPageClient.tla`, read per page from the LiveView and `assets/js/hooks/unsaved_changes.js`. A run writes the constants it does not use as TRUE.
+`EditPageClient.tla`, read per page from the LiveView, `assets/js/hooks/unsaved_changes.js`, `assets/js/app.js`, and `assets/js/reload_field.js`. A run writes the constants it does not use as TRUE.
 
 | Constant | TRUE when the code has |
 |---|---|
-| `HasInvalidInput`, `InvalidInputMarksDirty` | item only: quantity inputs, and `sync_dirty/1` reading `invalid_quantities`. FALSE today |
+| `HasInvalidInput`, `InvalidInputMarksDirty` | item only: quantity inputs, and `sync_dirty/1` reading `invalid_quantities` |
 | `QueryLinks` | a `patch={` link in the page's LiveView: TRUE on item (`?note=`) and convention (`?version=`) |
 | `SamePagePrompts` | `isLeavingPage` comparing `url.search` |
-| `RearmAfterStay` | the hook clearing `allowNext` in `updated()` or on `page-loading-stop`. FALSE today |
-| `BackWarns` | a `popstate` handler in the hook. FALSE today |
-| `HasSuggestions`, `SuggestionWarns` | item only: `select_suggestion` not calling `assign_dirty(false)`. FALSE today |
-| `PatchesFocusedField` | `phx-patch-focused` in the page's LiveView. FALSE on every page |
-| `HistoryNilSafe` | a `nil` case in the `compare_versions` handler. FALSE on item and convention |
-| `HideChecksRef` | `handle_info({:hide_name_suggestions, ref}, ...)`. FALSE today |
+| `RearmAfterStay` | the hook clearing `allowNext` in `updated()` or on `page-loading-stop` |
+| `BackWarns` | the hook listening to `phx:before-navigate`, the cancelable event LiveView fires before Back or Forward (`detail.pop`) |
+| `HasSuggestions`, `SuggestionWarns` | item only: `select_suggestion` pushing `"confirm-leave"` when the stock or notes section is dirty, and the hook handling `"confirm-leave"` with `window.confirm` |
+| `PatchesFocusedField` | the page's `reconcile/2` pushing `"reload-field"` with the old and new value, and `app.js` passing `phx:reload-field` to `reloadField/2`, which sets a field that still shows the old value. `phx-patch-focused` would also do it but drops keystrokes typed while a debounced change is pending |
+| `HistoryNilSafe` | a `handle_event/3` clause that ignores `compare_versions` and `set_diff_view` while `@note_history` (convention: `@history`) is nil |
+| `HideChecksRef` | `handle_info({:hide_name_suggestions, ref}, ...)` matching `ref` against `@hide_suggestions_ref` |
 
 Some properties have two guards, so removing only one of them passes:
 
@@ -168,7 +168,7 @@ A section's value is abstract, one of three interchangeable values. Three are th
 | `Notice` | `handle_info` for a `Pinventory.LiveEdits` `:saved` or `:deleted` notice | the same | the same, `:saved` only |
 | `KeepMyEdits`, `LoadLatest` | `handle_event("keep_my_edits")`, `handle_event("load_latest")` for one section, from `socket.assigns.latest` | the same, from `socket.assigns.latest` | the same, from `socket.assigns.stale` |
 | `Delete` | `handle_event("confirm_delete")` calling `Items.delete_item/2` | `handle_event("confirm_delete")` calling `Locations.delete/2` | none |
-| `AgentRead`, `AgentWrite` | MCP `rename_item`: `Items.get_item/1`, then a name-only `update_item/4`. `edit_notes` is the same with the agent's `read_notes` as the base notes | MCP `rename_location`: `Locations.get/1`, then `Locations.update/3` | MCP `get_naming_convention`, then `edit_naming_convention` with its version |
+| `AgentRead`, `AgentWrite` | MCP `rename_item`: `Items.get_item/1`, then a name-only `update_item/4` with the agent's `read_name` as the base name. `edit_notes` is the same with `read_notes` | MCP `rename_location`: `Locations.get/1`, then `Locations.update/3` with `read_name` as the base name | MCP `get_naming_convention`, then `edit_naming_convention` with its version |
 | `AtomicWrite` | `change_stock/4`, `move_stock/5` through `write_stock/4` | none | none |
 
 The Save button is disabled while a warning shows, but the server does not check, so the model lets a client save anyway. A save that edits nothing returns the base without writing, so the model leaves it out. Two ghost variables exist only for checking. `writes` counts committed writes, to bound the state space. `bad` records which properties a step broke.
@@ -205,14 +205,14 @@ The browser sends events in order on one socket, and the page's process handles 
 | Model action | Code |
 |---|---|
 | `Edit` | `handle_event("validate")`, `set_quantity`, `adjust`, `save`: the page's `sync_dirty/1` and `assign_dirty/2`, which push `"unsaved-changes"` only when `dirty?` flips, and the hook's `updated()` calling `syncFromEl()`, which skips while `allowNext` is set |
-| `Leave` | the hook's capture-phase click handler (`window.confirm`), its `beforeunload` handler, and the browser's Back, which has no handler |
-| `QueryLink` | a `patch` link to the same page with a new query; on OK the hook sets `allowNext` and the page stays mounted |
-| `Suggestion` | `select_suggestion`: `assign_dirty(false)`, then `push_navigate` |
+| `Leave` | the hook's capture-phase click handler (`window.confirm`), its `beforeunload` handler, and its `phx:before-navigate` handler for Back to another LiveView page |
+| `QueryLink` | a `patch` link to the same page with a new query; on OK the hook sets `allowNext` and the page stays mounted, and its `phx:page-loading-stop` handler clears `allowNext` and rereads `data-dirty` |
+| `Suggestion` | `select_suggestion`: `push_navigate` when only the name is edited, otherwise `"confirm-leave"`, which the hook confirms before `js().navigate/1` |
 | `Focus`, `Blur`, `Type` | the browser; typing sends `phx-change` with the field's whole text |
-| `OtherSave`, `Notice` | someone else's save and the `Pinventory.LiveEdits` notice; `reconcile/2` reloads a clean field. LiveView's DOM patch skips a focused input unless it has `phx-patch-focused` |
+| `OtherSave`, `Notice` | someone else's save and the `Pinventory.LiveEdits` notice; `reconcile/2` reloads a clean field. LiveView's DOM patch skips a focused input, so `reconcile/2` pushes `"reload-field"` for the browser to set it |
 | `Save` | a save whose stale check passes |
 | `CliOpen`, `CliClose`, `CliCompare`, `Handle` | a history link (`?note=`, `?version=`), Escape, click-away, or Close (`JS.patch` back), the compare selects and diff view, and `handle_params/3`, `compare_versions`, `set_diff_view` on the server |
-| `CliFocusName`, `CliBlurName`, `Fire`, `HandleName` | `phx-focus="name_focus"`, `phx-blur="name_blur"`, the `Process.send_after/3` timer, `handle_info(:hide_name_suggestions)`, and `cancel_hide_suggestions/1`, whose `Process.cancel_timer/1` cannot take back a message that already fired |
+| `CliFocusName`, `CliBlurName`, `Fire`, `HandleName` | `phx-focus="name_focus"`, `phx-blur="name_blur"`, the `Process.send_after/3` timer, `handle_info({:hide_name_suggestions, ref})`, which ignores a ref that a refocus replaced, and `cancel_hide_suggestions/1` |
 
 ## Bounds and assumptions
 
@@ -256,23 +256,11 @@ The browser sends events in order on one socket, and the page's process handles 
 
 ## Findings
 
-Each finding below is in `KNOWN_FINDINGS` in the script, as `run:property`.
-
-- `convention:NoFalseConflict` and `convention:WarningsMatchSaved`. The naming convention checks version numbers, not text. Someone saves a change and then saves the old text back. A person who started before both saves is refused, and their page warns, although the saved text is the text they started from. This is the documented contract of `NamingConvention.save/3` and the MCP `edit_naming_convention` tool, which both take a version. Changing it changes that tool, so it stays a known finding.
-
-- `item:NoLostUpdate` and `location:NoLostUpdate`. The agent lists items (or locations) and reads a name. Someone renames it on the page. The agent calls `rename_item` (or `rename_location`), which takes only the new name: the tool fetches the record and saves against that fetch, so the page's rename is overwritten without a conflict. `edit_notes` avoids this with `read_notes`.
-- `location:PagesNeverCrash` and `convention:PagesNeverCrash`. Someone saves while the user has unsaved edits, so the page warns. The user double-clicks "Keep my edits". The first click calls `show_location/2` on `:latest` (convention: assigns `:stale` to nil), which clears it. The second click runs on `nil` and raises (`location_live.ex` `show_location/2`, `naming_convention_live.ex` `show_version/2`). The item page keeps `:latest`, so it holds.
-- `stock:AgentCallsNeverCrash`. The agent calls `change_stock` with `add: -1` at a location holding 0. `Items.change_stock/4` returns `{:below_zero, 0}`. Before the reply is built, someone deletes that location (it has no stock, so `Locations.delete/2` allows it). `error_message/2` calls `location_name/1`, `Locations.get(id).name` on `nil`, and the tool call raises. `move_stock`'s `not_enough` reply does the same with the source location.
-- `guard-item:GuardMatchesUnsaved` and `guard-item:LeavingWithUnsavedWarns`. The user types "3x" in a quantity. `put_typed_quantity/4` records it only in `@invalid_quantities`, which `sync_dirty/1` ignores, so `data-dirty` stays false and a link, tab close, or Back loses the text with no warning. With that fixed, the rule still fails another way: the user edits the notes and clicks a note-history link (`?note=N`, a patch). The hook asks "Leave this page?"; on OK it sets `allowNext` and clears its `dirty`, but the page stays mounted. `syncFromEl()` skips while `allowNext` is set, and `assign_dirty/2` pushes only when `dirty?` flips, so further edits, tab close, and leave links go unwarned until a save or revert.
-- `guard-convention:GuardMatchesUnsaved`. The same `allowNext` path through the `?version=` history link.
-- `guard-location:LeavingWithUnsavedWarns`, `guard-locations:LeavingWithUnsavedWarns`, `guard-convention:LeavingWithUnsavedWarns` (and `guard-item:`). The user edits and presses the browser's Back to another LiveView page. The hook has no `popstate` handler, and a live navigation fires no `beforeunload`, so the edits are lost with no warning. On the item page, picking a name suggestion does the same: `select_suggestion` calls `assign_dirty(false)` and then `push_navigate`, dropping typed stock and notes.
-- `focus-item`, `focus-location`, `focus-convention`: `BrowserShowsServerText` and `SaveNeverHidesOthersChange`. The user clicks into the name (or notes, or the convention text) without typing. Someone else saves a new value. The notice reloads the clean field on the server, but LiveView does not patch a focused input without `phx-patch-focused`, so the browser keeps the old text. The user types one character: `phx-change` sends the old text plus the character, the server marks the field edited, and Save passes its stale check, because the server's base is the new value. The other person's change is overwritten, and the user never saw it.
-- `panel-item:PageNeverCrashes` and `panel-convention:PageNeverCrashes`. The user opens the history panel, presses Escape (a `JS.patch` back), and changes a compare select before the patch's reply arrives. The server handles the patch, which clears `@note_history` (convention: `@history`), then `compare_versions` runs `%{history | ...}` on `nil` and raises. `set_diff_view` does the same.
-- `suggest-item:SuggestionsShowWhileFocused`. The user leaves the name field and comes back within 200 ms. `name_blur` started a hide timer. The timer fires while `name_focus` is on its way, so `cancel_hide_suggestions/1` cannot take the message back, and `handle_info(:hide_name_suggestions)` does not check the ref, so it hides the suggestions while the field has focus.
+None. `KNOWN_FINDINGS` in the script is empty.
 
 ## Coverage
 
-Sync commit: `f2154b6fd6e95309198b2a5aa338521208772306`
+Sync commit: `7530c4b7aab1675cebc83ef14707d8b7fe61f837`
 
 Move the sync commit forward only after you confirm, at the new commit, that the models and the code facts still describe the code below. The script lists covered files changed since the sync commit.
 
@@ -282,11 +270,13 @@ Move the sync commit forward only after you confirm, at the new commit, that the
 - `lib/pinventory/items/item_location.ex`: `changeset/2`
 - `lib/pinventory/locations.ex`: `update/2`, `check_name/2`, `delete/2`, `unwrap_location_transaction/2`
 - `lib/pinventory/naming_convention.ex`: `save/3`, `current/0`
-- `lib/pinventory_web/live/edit_item_live.ex`: `handle_event/3` for `validate`, `save`, `adjust`, `set_quantity`, `keep_my_edits`, `load_latest`, `confirm_delete`, `name_focus`, `name_blur`, `select_suggestion`, `compare_versions`, `set_diff_view`, `handle_params/3`, `handle_info/2` for `Pinventory.LiveEdits` notices and `:hide_name_suggestions`, `reconcile/2`, `section_dirty?/2`, `load_section/3`, `show_item/2`, `assign_base/2`, `put_typed_quantity/4`, `sync_dirty/1`, `assign_dirty/2`, `cancel_hide_suggestions/1`, the name and notes inputs and the note-history links
+- `lib/pinventory_web/live/edit_item_live.ex`: `handle_event/3` for `validate`, `save`, `adjust`, `set_quantity`, `keep_my_edits`, `load_latest`, `confirm_delete`, `name_focus`, `name_blur`, `select_suggestion`, `compare_versions`, `set_diff_view`, `handle_params/3`, `handle_info/2` for `Pinventory.LiveEdits` notices and `:hide_name_suggestions`, `reconcile/2`, `reload_field/3`, `section_dirty?/2`, `load_section/3`, `show_item/2`, `assign_base/2`, `put_typed_quantity/4`, `sync_dirty/1`, `assign_dirty/2`, `cancel_hide_suggestions/1`, the name and notes inputs and the note-history links
 - `lib/pinventory_web/live/location_live.ex`: `handle_event/3` for `validate`, `save`, `keep_my_edits`, `load_latest`, `confirm_delete`, `handle_info/2` for `Pinventory.LiveEdits` notices, `reconcile/2`, `show_location/2`, `sync_dirty/1`, `assign_dirty/2`, the name input
 - `lib/pinventory_web/live/locations_live.ex`: the new-location form's `dirty?` and `assign_dirty/2`
 - `assets/js/hooks/unsaved_changes.js`: the whole hook
+- `assets/js/reload_field.js`: `reloadField/2`
+- `assets/js/app.js`: the `phx:reload-field` listener
 - `lib/pinventory_web/live/naming_convention_live.ex`: `handle_event/3` for `validate`, `save`, `keep_my_edits`, `load_latest`, `compare_versions`, `set_diff_view`, `handle_params/3`, `handle_info/2` for `Pinventory.LiveEdits` notices, `reconcile/2`, `show_version/2`, `put_text/3`, `assign_dirty/2`, the textarea and the `?version=` link
-- `lib/pinventory_web/mcp_router.ex`: the `change_stock`, `move_stock`, `rename_item`, `edit_notes`, `rename_location`, and `edit_naming_convention` tools, `error_message/2`, `location_name/1`
+- `lib/pinventory_web/mcp_router.ex`: the `change_stock`, `move_stock`, `rename_item`, `edit_notes`, `rename_location`, and `edit_naming_convention` tools, `error_message/2`, `location_count/2`
 - `config/config.exs`: `default_transaction_mode`
 - `priv/repo/migrations/20260223042150_create_locations_and_item_locations.exs`: the cascades and the quantity CHECK

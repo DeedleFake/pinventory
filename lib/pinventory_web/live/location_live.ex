@@ -353,6 +353,10 @@ defmodule PinventoryWeb.LocationLive do
     end
   end
 
+  def handle_event(event, _params, %{assigns: %{latest: nil}} = socket)
+      when event in ~w(keep_my_edits load_latest),
+      do: {:noreply, socket}
+
   # The newer saved location becomes the baseline and the form keeps the
   # user's name, so Save writes it on top of that version.
   def handle_event("keep_my_edits", _params, socket) do
@@ -454,7 +458,13 @@ defmodule PinventoryWeb.LocationLive do
         |> assign(:location_edits, edits)
 
       not socket.assigns.name_dirty? ->
-        show_location(socket, latest)
+        socket
+        |> show_location(latest)
+        |> push_event("reload-field", %{
+          id: "location_name",
+          from: current_name(socket.assigns.form),
+          to: latest.name
+        })
 
       true ->
         socket

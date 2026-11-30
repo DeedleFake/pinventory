@@ -325,6 +325,26 @@ defmodule PinventoryWeb.EditItemLiveTest do
     assert_redirect(view, "/item/#{existing.id}")
   end
 
+  test "asks before a suggestion drops stock or notes typed on the new item", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, garage} = Locations.create(scope, %{name: "Garage"})
+    {:ok, existing} = Items.create_item(scope, %{name: "Screwdriver set"})
+
+    {:ok, view, _html} = live(conn, ~p"/item")
+    set_quantity(view, garage.id, 3)
+    view |> element("#item_name") |> render_focus()
+    view |> form("#item-form", item: %{name: "Screw"}) |> render_change()
+
+    view |> element("#item-suggestion-#{existing.id}") |> render_click()
+
+    assert_push_event(view, "confirm-leave", %{to: "/item/" <> id})
+    assert id == existing.id
+    assert has_element?(view, ~s(#item-page[data-dirty="true"]))
+    assert_quantity(view, garage.id, 3)
+  end
+
   test "suggests names by typed letters in order, best match first", %{conn: conn, scope: scope} do
     {:ok, handsaw} = Items.create_item(scope, %{name: "Handsaw"})
     {:ok, saw} = Items.create_item(scope, %{name: "Saw"})
@@ -378,10 +398,43 @@ defmodule PinventoryWeb.EditItemLiveTest do
     |> element("#item_name")
     |> render_blur()
 
-    send(view.pid, :hide_name_suggestions)
-    html = render(view)
+    Process.sleep(300)
 
-    refute html =~ ~s(id="item-suggestions")
+    refute has_element?(view, "#item-suggestions")
+  end
+
+  test "keeps suggestions open when the name is refocused as the blur delay ends", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, existing} = Items.create_item(scope, %{name: "Screwdriver set"})
+
+    {:ok, view, _html} = live(conn, ~p"/item")
+
+    view
+    |> element("#item_name")
+    |> render_focus()
+
+    view
+    |> form("#item-form", item: %{name: "Screw"})
+    |> render_change()
+
+    view
+    |> element("#item_name")
+    |> render_blur()
+
+    busy = fn ms ->
+      Task.async(fn -> :sys.replace_state(view.pid, &tap(&1, fn _ -> Process.sleep(ms) end)) end)
+    end
+
+    first_busy = busy.(100)
+    Process.sleep(10)
+    refocus = Task.async(fn -> view |> element("#item_name") |> render_focus() end)
+    Process.sleep(10)
+    second_busy = busy.(250)
+    Task.await_many([first_busy, refocus, second_busy])
+
+    assert has_element?(view, "#item-suggestion-#{existing.id}", "Screwdriver set")
   end
 
   test "does not reopen suggestions when editing quantities after blur", %{
@@ -407,8 +460,7 @@ defmodule PinventoryWeb.EditItemLiveTest do
     |> element("#item_name")
     |> render_blur()
 
-    send(view.pid, :hide_name_suggestions)
-    _ = render(view)
+    Process.sleep(300)
 
     set_quantity(view, garage.id, 2)
 
@@ -454,6 +506,23 @@ defmodule PinventoryWeb.EditItemLiveTest do
     assert_push_event(view, "unsaved-changes", %{dirty: false})
     assert has_element?(view, ~s(#item-page[data-dirty="false"]))
     assert has_element?(view, "#item-save:disabled")
+  end
+
+  test "a quantity typo alone counts as unsaved", %{conn: conn, scope: scope} do
+    {:ok, garage} = Locations.create(scope, %{name: "Garage"})
+    {:ok, item} = Items.create_item(scope, %{name: "Towels"}, %{garage.id => 5})
+
+    {:ok, view, _html} = live(conn, ~p"/item/#{item.id}")
+
+    set_quantity(view, garage.id, "3x")
+
+    assert_push_event(view, "unsaved-changes", %{dirty: true})
+    assert has_element?(view, ~s(#item-page[data-dirty="true"]))
+
+    set_quantity(view, garage.id, 5)
+
+    assert_push_event(view, "unsaved-changes", %{dirty: false})
+    assert has_element?(view, ~s(#item-page[data-dirty="false"]))
   end
 
   test "highlights an unsaved name change on edit", %{conn: conn, scope: scope} do
@@ -877,6 +946,21 @@ defmodule PinventoryWeb.EditItemLiveTest do
       refute has_element?(view, "#note-history")
     end
 
+    test "a compare or view change sent as the panel closes leaves it closed", %{
+      conn: conn,
+      scope: scope
+    } do
+      item = item_with_notes(scope, [{scope, "Fridge"}, {scope, "Freezer"}])
+      {:ok, view, _html} = live(conn, ~p"/item/#{item}?note=2")
+
+      render_patch(view, ~p"/item/#{item}")
+      render_hook(view, "compare_versions", %{"from" => "0", "to" => "2"})
+      render_hook(view, "set_diff_view", %{"view" => "split"})
+
+      refute has_element?(view, "#note-history")
+      assert has_element?(view, "#item_notes", "Freezer")
+    end
+
     test "a range with four authors names two and others", %{conn: conn, scope: scope} do
       edits =
         for {email, text} <- [
@@ -953,6 +1037,27 @@ defmodule PinventoryWeb.EditItemLiveTest do
 
       saved = Items.get_item!(item.id)
       assert {saved.name, Items.stock_map(saved)} == {"Oat milk", %{garage.id => 4}}
+    end
+
+    test "a reloaded name and notes reach the fields even while focused", %{
+      conn: conn,
+      sam: sam,
+      item: item
+    } do
+      {:ok, mine, _html} = live(conn, ~p"/item/#{item}")
+      {:ok, theirs, _html} = live(log_in_user(build_conn(), sam), ~p"/item/#{item}")
+
+      theirs
+      |> form("#item-form", item: %{name: "Oat milk", notes: "Door shelf"})
+      |> render_submit()
+
+      assert_push_event(mine, "reload-field", %{id: "item_name", from: "Milk", to: "Oat milk"})
+
+      assert_push_event(mine, "reload-field", %{
+        id: "item_notes",
+        from: "Fridge",
+        to: "Door shelf"
+      })
     end
 
     test "an edited section warns and blocks Save until resolved", %{
@@ -1042,7 +1147,7 @@ defmodule PinventoryWeb.EditItemLiveTest do
       {:ok, mine, _html} = live(conn, ~p"/item/#{item}")
       set_quantity(mine, garage.id, 4)
 
-      mcp_call(secret, "rename_item", %{item_id: item.id, name: "Oat milk"})
+      mcp_call(secret, "rename_item", %{item_id: item.id, name: "Oat milk", read_name: item.name})
       assert has_element?(mine, ~s(#item_name[value="Oat milk"]))
 
       mcp_call(secret, "change_stock", %{item_id: item.id, location_id: garage.id, add: 2})

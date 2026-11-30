@@ -37,6 +37,15 @@ defmodule Pinventory.NamingConventionTest do
     assert length(NamingConvention.versions()) == 2
   end
 
+  test "saves on top of an older version when the text is back to what it was" do
+    scope = user_scope_fixture()
+    seeded = NamingConvention.current().text
+    {:ok, _} = NamingConvention.save(scope, 0, "First")
+    {:ok, _} = NamingConvention.save(scope, 1, seeded)
+
+    assert {:ok, %{number: 3, text: "Mine"}} = NamingConvention.save(scope, 0, "Mine")
+  end
+
   test "saving the same text writes nothing" do
     scope = user_scope_fixture()
     base = NamingConvention.current()

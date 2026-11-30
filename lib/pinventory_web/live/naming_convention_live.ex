@@ -460,6 +460,10 @@ defmodule PinventoryWeb.NamingConventionLive do
     end
   end
 
+  def handle_event(event, _params, %{assigns: %{stale: nil}} = socket)
+      when event in ~w(keep_my_edits load_latest),
+      do: {:noreply, socket}
+
   # The newer saved version becomes the base and the form keeps the user's
   # text, so Save writes it on top of that version.
   def handle_event("keep_my_edits", _params, socket) do
@@ -473,6 +477,10 @@ defmodule PinventoryWeb.NamingConventionLive do
   def handle_event("load_latest", _params, socket) do
     {:noreply, show_version(socket, socket.assigns.stale)}
   end
+
+  def handle_event(event, _params, %{assigns: %{history: nil}} = socket)
+      when event in ~w(compare_versions set_diff_view),
+      do: {:noreply, socket}
 
   def handle_event("compare_versions", %{"from" => from, "to" => to}, socket) do
     {:noreply,
@@ -509,8 +517,11 @@ defmodule PinventoryWeb.NamingConventionLive do
   # place; edited text stays and the warning shows.
   defp reconcile(socket, newest) do
     cond do
-      newest.number == socket.assigns.base.number ->
+      newest.text == socket.assigns.base.text ->
         socket
+        |> assign(:base, newest)
+        |> assign(:stale, nil)
+        |> assign(:versions, NamingConvention.versions())
 
       socket.assigns.dirty? ->
         socket
@@ -518,7 +529,13 @@ defmodule PinventoryWeb.NamingConventionLive do
         |> assign(:versions, NamingConvention.versions())
 
       true ->
-        show_version(socket, newest)
+        socket
+        |> show_version(newest)
+        |> push_event("reload-field", %{
+          id: "convention-text",
+          from: socket.assigns.text,
+          to: newest.text
+        })
     end
   end
 

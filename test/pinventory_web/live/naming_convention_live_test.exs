@@ -118,6 +118,21 @@ defmodule PinventoryWeb.NamingConventionLiveTest do
     assert %{number: 3, text: "Plural names"} = NamingConvention.current()
   end
 
+  test "a compare or view change sent as the history closes leaves it closed", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, _} = NamingConvention.save(scope, 0, "Plural names")
+    {:ok, view, _html} = live(conn, ~p"/items/naming-convention?version=1")
+
+    render_patch(view, ~p"/items/naming-convention")
+    render_hook(view, "compare_versions", %{"from" => "0", "to" => "1"})
+    render_hook(view, "set_diff_view", %{"view" => "split"})
+
+    refute has_element?(view, "#convention-history-summary")
+    assert has_element?(view, "#convention-text", "Plural names")
+  end
+
   test "an unedited page loads a save made elsewhere", %{conn: conn} do
     sam = user_scope_fixture(user_fixture(%{email: "sam@example.com"}))
     {:ok, view, _html} = live(conn, ~p"/items/naming-convention")
@@ -127,6 +142,20 @@ defmodule PinventoryWeb.NamingConventionLiveTest do
     assert has_element?(view, "#convention-text", "Sam's version")
     assert has_element?(view, "#convention-last-edit", "sam@example.com")
     refute has_element?(view, "#convention-stale")
+  end
+
+  test "a reloaded convention reaches the text box even while focused", %{conn: conn} do
+    sam = user_scope_fixture(user_fixture(%{email: "sam@example.com"}))
+    {:ok, view, _html} = live(conn, ~p"/items/naming-convention")
+    before = NamingConvention.current().text
+
+    {:ok, _} = NamingConvention.save(sam, 0, "Sam's version")
+
+    assert_push_event(view, "reload-field", %{
+      id: "convention-text",
+      from: ^before,
+      to: "Sam's version"
+    })
   end
 
   test "edited text warns live, and keeping it saves on top", %{conn: conn} do
@@ -149,6 +178,27 @@ defmodule PinventoryWeb.NamingConventionLiveTest do
     assert %{number: 2, text: "My version"} = NamingConvention.current()
   end
 
+  test "the warning clears when the saved text goes back, and Save writes on top", %{
+    conn: conn
+  } do
+    sam = user_scope_fixture(user_fixture(%{email: "sam@example.com"}))
+    seeded = NamingConvention.current().text
+    {:ok, view, _html} = live(conn, ~p"/items/naming-convention")
+
+    view |> form("#convention-form", convention: %{text: "My version"}) |> render_change()
+    {:ok, _} = NamingConvention.save(sam, 0, "Sam's version")
+    assert has_element?(view, "#convention-stale")
+
+    {:ok, _} = NamingConvention.save(sam, 1, seeded)
+
+    refute has_element?(view, "#convention-stale")
+    refute has_element?(view, "#convention-save[disabled]")
+
+    view |> form("#convention-form") |> render_submit()
+
+    assert %{number: 3, text: "My version"} = NamingConvention.current()
+  end
+
   test "load their version drops the user's edits", %{conn: conn} do
     sam = user_scope_fixture(user_fixture(%{email: "sam@example.com"}))
     {:ok, view, _html} = live(conn, ~p"/items/naming-convention")
@@ -160,6 +210,20 @@ defmodule PinventoryWeb.NamingConventionLiveTest do
     refute has_element?(view, "#convention-stale")
     assert has_element?(view, "#convention-text", "Sam's version")
     assert has_element?(view, "#convention-save[disabled]")
+  end
+
+  test "a second keep or load click after the warning closed changes nothing", %{conn: conn} do
+    sam = user_scope_fixture(user_fixture(%{email: "sam@example.com"}))
+    {:ok, view, _html} = live(conn, ~p"/items/naming-convention")
+
+    view |> form("#convention-form", convention: %{text: "My version"}) |> render_change()
+    {:ok, _} = NamingConvention.save(sam, 0, "Sam's version")
+    view |> element("#convention-stale-keep") |> render_click()
+    render_hook(view, "keep_my_edits", %{})
+    render_hook(view, "load_latest", %{})
+
+    assert has_element?(view, "#convention-text", "My version")
+    refute has_element?(view, "#convention-save[disabled]")
   end
 
   test "shows who else has the convention open", %{conn: conn} do
