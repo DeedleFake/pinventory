@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# Model-checks the two models in .cursor/skills/verify-floor-plan-session/model/
+# with TLC. FloorPlanSession.tla runs twice: "race" lets a user act while a
+# notice to their page is in flight, "prompt" assumes every notice lands
+# before the user's next event. FloorStructure.tla runs as "floors" (notices
+# can be late) and "floors-prompt".
+# The model's guard constants are read from the code, so removing a guard in
+# the code turns its constant FALSE and the check shows what that breaks.
+set -euo pipefail
+
+die() { echo "error: $*" >&2; exit 2; }
+
+# Same tla2tools release and cache as verify-save-conflicts.
+TLA_VERSION=1.7.4
+TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+
+# Rules the current code is known to break, as RUN:RULE. The check expects
+# each one to fail. Remove an entry once the code is fixed and the check
+# passes it.
+KNOWN_FINDINGS=(
+  race:UndoKeepsOthersChanges race:UndoTakesBackOnlyItsStep race:HistoryMovesOnlyWithChanges
+  race:RestoreBringsBackAll race:RestoreNeverMerges race:ConfirmOnlyWithPlan race:BannerMatchesPlan
+  race:PageNeverCrashes
+  prompt:UndoTakesBackOnlyItsStep prompt:HistoryMovesOnlyWithChanges prompt:RestoreNeverMerges
+  prompt:BannerMatchesPlan prompt:PageNeverCrashes
+  floors:OneFloorPerPosition floors:PlanKeepsAFloor floors:PageNeverCrashes
+  floors-prompt:OneFloorPerPosition floors-prompt:PlanKeepsAFloor floors-prompt:PageNeverCrashes
+)
+
+# What each run checks. "prompt" leaves out RestoreBringsBackAll and
+# ConfirmOnlyWithPlan: they break there too, for the same reasons as in
+# "race", because the page that deletes acts before the others catch up.
+SESSION_RULES=(UndoKeepsOthersChanges UndoTakesBackOnlyItsStep HistoryMovesOnlyWithChanges
+  RestoreBringsBackAll RestoreNeverMerges ConfirmOnlyWithPlan BannerMatchesPlan PageNeverCrashes)
+RULES_race=("${SESSION_RULES[@]}")
+RULES_prompt=(UndoKeepsOthersChanges UndoTakesBackOnlyItsStep HistoryMovesOnlyWithChanges
+  RestoreNeverMerges BannerMatchesPlan PageNeverCrashes)
+RULES_floors=(OneFloorPerPosition PlanKeepsAFloor PageNeverCrashes)
+RULES_floors_prompt=("${RULES_floors[@]}")
+RUNS=(race prompt floors floors-prompt)
+
+ONLY=
+if [[ ${1:-} == --only ]]; then
+  ONLY=${2:?usage: check-floor-plan-session [--only RUN:RULE]}
+  [[ $ONLY == *:* ]] || die "--only takes RUN:RULE, with RUN one of ${RUNS[*]}"
+fi
+
+ROOT=$(git rev-parse --show-toplevel)
+SKILL_DIR="$ROOT/.cursor/skills/verify-floor-plan-session"
+OUT="$ROOT/tmp/verify-floor-plan-session"
+WORKERS=${TLC_WORKERS:-auto}
+
+command -v java >/dev/null || die "java not found. Install a JDK 11 or newer (for example: mise use java@temurin-21)."
+command -v perl >/dev/null || die "perl not found."
+
+JAR=${TLA2TOOLS_JAR:-"${XDG_CACHE_HOME:-$HOME/.cache}/pinventory/tla2tools-$TLA_VERSION.jar"}
+if [[ ! -f "$JAR" ]]; then
+  mkdir -p "$(dirname "$JAR")"
+  echo "downloading tla2tools.jar $TLA_VERSION to $JAR"
+  curl -fsSL -o "$JAR.part" "https://github.com/tlaplus/tlaplus/releases/download/v$TLA_VERSION/tla2tools.jar"
+  mv "$JAR.part" "$JAR"
+fi
+if command -v sha256sum >/dev/null; then sum=$(sha256sum "$JAR" | cut -d' ' -f1); else sum=$(shasum -a 256 "$JAR" | cut -d' ' -f1); fi
+[[ "$sum" == "$TLA_SHA256" ]] || die "$JAR has sha256 $sum, expected $TLA_SHA256. Delete it and rerun."
+
+# anchor FILE REGEX: TRUE when REGEX (Perl, /s) matches FILE.
+anchor() { perl -0777 -ne "exit(/$2/s ? 0 : 1)" "$ROOT/$1" && echo TRUE || echo FALSE; }
+
+# Code facts: one regex per model constant. A FALSE means the guard is gone,
+# or the code moved and the regex needs updating. SKILL.md says how to tell.
+LIVE=lib/pinventory_web/live/floor_plan_live.ex
+PLANS=lib/pinventory/floor_plans.ex
+# fact_fn FILE HEAD_REGEX BODY_REGEX: TRUE when a def or defp in FILE whose
+# head matches HEAD_REGEX has a body matching BODY_REGEX (Perl, /s).
+fact_fn() {
+  FN_HEAD=$2 FN_BODY=$3 perl -0777 -ne '
+    my @fns = split /\n(?=  (?:def|defp) )/;
+    my $hit = grep { /^\s*(?:def|defp) $ENV{FN_HEAD}/ && /$ENV{FN_BODY}/s } @fns;
+    print($hit ? "TRUE" : "FALSE")' "$ROOT/$1"
+}
+
+calls=$(anchor $LIVE 'defp apply_remote_change\((?:(?!\n  defp? ).)*?\|> drop_stale_history\(before\.floors, floors\)')
+clears=$(anchor $LIVE 'defp drop_stale_history\((?:(?!\n  defp? ).)*?plan_geometry_snapshot\(previous_floors\) !=\s*FloorPlans\.plan_geometry_snapshot\(floors\) do\s*socket\s*\|> assign\(:undo_stack, \[\]\)\s*\|> assign\(:redo_stack, \[\]\)')
+[[ $calls == TRUE && $clears == TRUE ]] && HistoryDropsOnRemoteChange=TRUE || HistoryDropsOnRemoteChange=FALSE
+DeletionsFilterStillDeleted=$(anchor $LIVE 'defp track_deletions\((?:(?!\n  defp? ).)*?Enum\.filter\(new \+\+ kept, &still_deleted\?\(&1, socket\.assigns\)\)')
+# A still_deleted?/2 clause of its own for the plan entry, which can look
+# at whether any floor exists rather than at the old floor ids.
+BannerDropsOnNewPlan=$(anchor $LIVE 'defp still_deleted\?\(%\{id: "plan"')
+# TRUE when some function other than mount/3 and the cancel_delete_plan
+# handler sets :delete_plan? to false. Read that code to confirm it runs on
+# a remote change that leaves no plan before trusting a pass.
+RemoteDeleteClosesConfirm=$(perl -0777 -ne '
+  my @fns = split /\n(?=  (?:def|defp) )/;
+  my $hit = grep { /:delete_plan\?, false/ && !/^  def mount\(/ && !/^  def handle_event\("cancel_delete_plan"/ } @fns;
+  print($hit ? "TRUE" : "FALSE")' "$ROOT/$LIVE")
+RenameRecordsHistory=$(fact_fn $LIVE 'handle_event\("rename_floor"' 'push_undo_snapshot\(')
+FailedWriteKeepsRedo=$(fact_fn $LIVE 'pop_failed_undo\(' 'redo_stack')
+UnplaceOnlyWhenPlaced=$(fact_fn $LIVE 'handle_event\("unplace_location"' 'already_unplaced')
+unplace_bang=$(fact_fn $LIVE 'handle_event\("unplace_location"' 'get_floor!\(')
+[[ $unplace_bang == TRUE ]] && UnplaceToleratesNoFloor=FALSE || UnplaceToleratesNoFloor=TRUE
+UndoSkipsDeletedLocations=$(fact_fn $PLANS 'restore_plan_geometry\(' 'Location\b(?!Placement)')
+RestoreSkipsDeletedLocations=$(fact_fn $PLANS 'restore_placement\(' 'Repo\.exists\?\(from l in Location, where: l\.id == \^location_id\)')
+# A handle_params/3 clause, or a guard in one, for @floors == [].
+ParamsToleratesNoFloors=$(perl -0777 -ne '
+  my @fns = split /\n(?=  (?:def|defp) |\n  \@impl)/;
+  my $hit = grep { /^\s*def handle_params\(/ && /floors: \[\]|assigns\.floors == \[\]/ } @fns;
+  print($hit ? "TRUE" : "FALSE")' "$ROOT/$LIVE")
+# FloorStructure.tla facts.
+tx_fn() { fact_fn $PLANS "$1" 'Repo\.(transaction|transact)\('; }
+CreateAtomic=$(tx_fn 'create_floor_plan\b')
+AddAtomic=$(tx_fn 'add_floor\(')
+RemoveAtomic=$(tx_fn 'delete_floor\(')
+PositionsUnique=$(cat "$ROOT"/priv/repo/migrations/*.exs | perl -0777 -ne 'print(/unique_index\(:floors, \[:position\]/ ? "TRUE" : "FALSE")')
+sel_bang=$(fact_fn $LIVE 'apply_selected_floor\(' 'get_floor!\(')
+[[ $sel_bang == TRUE ]] && SelectToleratesMissing=FALSE || SelectToleratesMissing=TRUE
+ReorderReadsInTx=$(fact_fn $PLANS 'reorder_floors\(' 'Multi\.run\(:reorder, fn repo, _ ->\s*floors = (?:repo|Repo)\.all')
+FLOOR_FACTS=(CreateAtomic AddAtomic RemoveAtomic PositionsUnique SelectToleratesMissing ReorderReadsInTx)
+
+FACTS=(HistoryDropsOnRemoteChange DeletionsFilterStillDeleted BannerDropsOnNewPlan RemoteDeleteClosesConfirm
+  RenameRecordsHistory FailedWriteKeepsRedo UnplaceOnlyWhenPlaced UnplaceToleratesNoFloor
+  UndoSkipsDeletedLocations RestoreSkipsDeletedLocations ParamsToleratesNoFloors)
+
+echo "code facts (model constants):"
+for k in "${FACTS[@]}" "${FLOOR_FACTS[@]}"; do printf '  %-28s %s\n' "$k" "${!k}"; done
+
+rm -rf "$OUT" && mkdir -p "$OUT"
+cp "$SKILL_DIR"/model/*.tla "$OUT/"
+
+module_for() { [[ $1 == floors* ]] && echo FloorStructure || echo FloorPlanSession; }
+
+write_cfg() {
+  local r=$1 name=$2; shift 2
+  {
+    echo "SPECIFICATION Spec"
+    echo "CONSTANTS"
+    if [[ $r == floors* ]]; then
+      echo "  Pages = {p1, p2}"
+      echo "  Makers = {m1, m2}"
+      echo "  Ids = {f1, f2, f3, f4}"
+      echo "  Racing = $([[ $r == floors ]] && echo TRUE || echo FALSE)"
+      for k in "${FLOOR_FACTS[@]}"; do echo "  $k = ${!k}"; done
+    else
+      echo "  Pages = {p1, p2, p3}"
+      echo "  Elems = {e1, e2}"
+      echo "  Placements = {e2}"
+      echo "  Names = {n1, n2}"
+      echo "  UndoMax = 1"
+      echo "  MaxWrites = 4"
+      echo "  MaxGen = 2"
+      echo "  Racing = $([[ $r == race ]] && echo TRUE || echo FALSE)"
+      for k in "${FACTS[@]}"; do echo "  $k = ${!k}"; done
+      echo "CONSTRAINT StateBound"
+    fi
+    echo "SYMMETRY Symmetry"
+    echo "CHECK_DEADLOCK FALSE"
+    echo "INVARIANT TypeOK $*"
+  } >"$OUT/$name.cfg"
+}
+
+# run RUN NAME RULES...: prints the violated rule, "none", or "tool-error".
+run() {
+  local r=$1 name=$2; shift 2
+  write_cfg "$r" "$name" "$@"
+  (cd "$OUT" && java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -config "$name.cfg" \
+    -workers "$WORKERS" -metadir "$OUT/meta-$name" -nowarning "$(module_for "$r").tla") >"$OUT/$name.out" 2>&1 || true
+  if grep -q '^Model checking completed. No error has been found.' "$OUT/$name.out"; then echo none
+  elif v=$(grep -oE '^Error: Invariant [A-Za-z]+ is violated' "$OUT/$name.out" | awk '{print $3}'); [[ -n $v ]]; then echo "$v"
+  else echo tool-error; fi
+}
+
+is_known() { local x; for x in "${KNOWN_FINDINGS[@]}"; do [[ $x == "$1" ]] && return 0; done; return 1; }
+
+if [[ -n $ONLY ]]; then RUNS=("${ONLY%%:*}"); KNOWN_FINDINGS=(); fi
+
+status=0
+start=$SECONDS
+for r in "${RUNS[@]}"; do
+  eval "rules=(\"\${RULES_${r//-/_}[@]}\")"
+  expected=()
+  for p in "${rules[@]}"; do is_known "$r:$p" || expected+=("$p"); done
+  [[ -n $ONLY ]] && expected=("${ONLY#*:}")
+  result=$(run "$r" "$r" "${expected[@]}")
+  case $result in
+    none) echo "PASS  $r: ${expected[*]:-TypeOK only, every rule here is a known finding}" ;;
+    tool-error) echo "TOOL ERROR, see $OUT/$r.out"; status=2 ;;
+    *) echo "FAIL  $r:$result (counterexample: $OUT/$r.out)"; [[ $status == 0 ]] && status=1 ;;
+  esac
+done
+
+for f in "${KNOWN_FINDINGS[@]}"; do
+  r=${f%%:*} p=${f#*:} name=${f/:/-}
+  got=$(run "$r" "$name" "$p")
+  case $got in
+    "$p") echo "KNOWN FINDING still present: $f (counterexample: $OUT/$name.out)" ;;
+    none) echo "FIXED? $f now passes. Confirm the fix with a test, then remove it from KNOWN_FINDINGS and the findings in SKILL.md."; status=1 ;;
+    tool-error) echo "TOOL ERROR, see $OUT/$name.out"; status=2 ;;
+    *) echo "FAIL  $r:$got while checking $f (counterexample: $OUT/$name.out)"; [[ $status == 0 ]] && status=1 ;;
+  esac
+done
+echo "models checked in $((SECONDS - start))s"
+
+# Coverage drift: covered code changed since the sync commit in SKILL.md.
+sync=$(sed -n 's/^Sync commit: `\([0-9a-f]*\)`.*/\1/p' "$SKILL_DIR/SKILL.md")
+covered=$(sed -n 's/^- `\([^`]*\)`:.*/\1/p' "$SKILL_DIR/SKILL.md" | sort -u)
+if [[ -n $sync ]] && git -C "$ROOT" cat-file -e "$sync^{commit}" 2>/dev/null; then
+  # shellcheck disable=SC2086
+  drift=$(cd "$ROOT" && git diff --name-only "$sync" -- $covered)
+  if [[ -n $drift ]]; then
+    echo "covered code changed since sync commit $sync, so recheck the model against it:"
+    echo "$drift" | sed 's/^/  /'
+  fi
+else
+  echo "warning: sync commit '$sync' from SKILL.md is not in this clone; cannot check coverage drift."
+fi
+
+exit $status

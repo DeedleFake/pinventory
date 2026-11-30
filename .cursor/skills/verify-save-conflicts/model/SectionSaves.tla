@@ -4,7 +4,7 @@
 (*                                                                         *)
 (* One model, three configurations, one per page:                          *)
 (*   item:       PinventoryWeb.EditItemLive and Items.update_item/4,       *)
-(*               sections name and stock (notes runs the name's code)      *)
+(*               sections name, notes, and stock                           *)
 (*   location:   PinventoryWeb.LocationLive and Locations.update/2,        *)
 (*               section name                                              *)
 (*   convention: PinventoryWeb.NamingConventionLive and                    *)
@@ -53,12 +53,22 @@ CONSTANTS
     StaleNilSafe,
     \* Deleting a record that is already gone returns an error. When FALSE
     \* the delete raises Ecto.StaleEntryError and the page crashes.
-    DeleteToleratesMissing
+    DeleteToleratesMissing,
+    \* Sections whose MCP write checks against the value the agent read
+    \* earlier. For the others the tool checks against a copy it fetches
+    \* just before the write, so a change made since the agent's read is
+    \* not seen.
+    CheckedAgentSections,
+    \* A second "Keep my edits" or "Load their version" click that arrives
+    \* after the first one cleared the warning does nothing. When FALSE the
+    \* first click cleared the fetched copy and the second one raises on it.
+    DuplicateClickSafe
 
 ASSUME /\ NoVal \notin Vals
        /\ CheckMode \in {"value", "revision", "none"}
        /\ ReconcileMode \in {"value", "revision"}
        /\ AgentSections \subseteq Sections /\ AtomicSections \subseteq Sections
+       /\ CheckedAgentSections \subseteq AgentSections
 
 VARIABLES
     exists,  \* the record's row exists
@@ -80,8 +90,10 @@ Zero == [s \in Sections |-> NoVal]
 \* warn:   sections showing the "someone else saved" warning
 \* latest: the copy the last reconcile fetched (socket.assigns.latest or
 \*         .stale), which "Keep my edits" and "Load their version" use
+\* again:  a second click of "Keep my edits" or "Load their version" is on
+\*         its way (a double click sends both before the page re-renders)
 ClosedPage == [state |-> "closed", base |-> Zero, baseRev |-> 0, draft |-> Zero,
-               warn |-> NoWarn, latest |-> Zero, latestRev |-> 0]
+               warn |-> NoWarn, latest |-> Zero, latestRev |-> 0, again |-> FALSE]
 
 NoBad == [lostUpdate |-> FALSE, falseConflict |-> FALSE, draftDropped |-> FALSE,
           warning |-> FALSE]
@@ -216,7 +228,8 @@ Notice(p) ==
 KeepMyEdits(p, s) ==
     /\ page[p].state = "editing" /\ page[p].warn[s]
     /\ page' = [page EXCEPT ![p].base[s] = page[p].latest[s],
-                            ![p].baseRev = page[p].latestRev, ![p].warn[s] = FALSE]
+                            ![p].baseRev = page[p].latestRev, ![p].warn[s] = FALSE,
+                            ![p].again = TRUE]
     /\ UNCHANGED <<exists, db, rev, agent, writes, bad>>
 
 \* handle_event("load_latest"): the fetched section becomes base and draft.
@@ -224,7 +237,18 @@ LoadLatest(p, s) ==
     /\ page[p].state = "editing" /\ page[p].warn[s]
     /\ page' = [page EXCEPT ![p].base[s] = page[p].latest[s],
                             ![p].draft[s] = page[p].latest[s],
-                            ![p].baseRev = page[p].latestRev, ![p].warn[s] = FALSE]
+                            ![p].baseRev = page[p].latestRev, ![p].warn[s] = FALSE,
+                            ![p].again = TRUE]
+    /\ UNCHANGED <<exists, db, rev, agent, writes, bad>>
+
+\* The second click of a double click. It acts like the first when a warning
+\* is still showing; otherwise it finds the fetched copy gone.
+DuplicateClick(p) ==
+    /\ page[p].state = "editing" /\ page[p].again
+    /\ page' = [page EXCEPT ![p] =
+          IF DuplicateClickSafe \/ \E s \in Sections : page[p].warn[s]
+          THEN [page[p] EXCEPT !.again = FALSE]
+          ELSE [ClosedPage EXCEPT !.state = "crashed"]]
     /\ UNCHANGED <<exists, db, rev, agent, writes, bad>>
 
 \* handle_event("confirm_delete"). Deletes compare nothing: deleting is
@@ -246,25 +270,34 @@ Delete(p) ==
 -----------------------------------------------------------------------------
 (* MCP tools                                                               *)
 
-\* rename_item, rename_location: get the record, then save in a later
-\* transaction. edit_notes: the base notes come from an earlier list_items. edit_naming_convention: the version and text come from an
-\* earlier get_naming_convention.
+\* The agent's read: list_items, list_locations, or get_naming_convention.
+\* rename_item, rename_location: take only the new name, get the record,
+\* then save in a later transaction. edit_notes: the base notes are the agent's read_notes, from
+\* an earlier list_items. edit_naming_convention: the version and text come
+\* from an earlier get_naming_convention.
 AgentRead ==
     /\ AgentSections # {} /\ agent.phase = "idle" /\ exists
     /\ agent' = [phase |-> "read", snap |-> db, snapRev |-> rev]
     /\ UNCHANGED <<exists, db, rev, page, writes, bad>>
 
+\* seen: what the agent read. base: what the write is checked against,
+\* which is a fresh fetch for a section not in CheckedAgentSections.
 AgentWrite(s, v) ==
-    LET base == agent.snap
+    LET seen == agent.snap
+        base == IF s \in CheckedAgentSections THEN seen ELSE db
+        baseRev == IF s \in CheckedAgentSections THEN agent.snapRev ELSE rev
         draft == [base EXCEPT ![s] = v]
         edited == Edited(base, draft)
         newDb == Saved(base, draft, edited)
-    IN /\ agent.phase = "read" /\ s \in AgentSections /\ v # base[s]
-       /\ IF ~Stale(base, agent.snapRev, edited) THEN
+    IN /\ agent.phase = "read" /\ s \in AgentSections /\ v # seen[s]
+       /\ IF edited = {} THEN
+             \* the edit matches the saved value: nothing to write
+             UNCHANGED <<db, rev, writes, bad>>
+          ELSE IF ~Stale(base, baseRev, edited) THEN
              /\ db' = newDb /\ rev' = rev + 1 /\ writes' = writes + 1
-             /\ bad' = [bad EXCEPT !.lostUpdate = @ \/ Overwrites(base, newDb)]
+             /\ bad' = [bad EXCEPT !.lostUpdate = @ \/ Overwrites(seen, newDb)]
           ELSE
-             /\ bad' = [bad EXCEPT !.falseConflict = @ \/ FalseConflict(base, edited)]
+             /\ bad' = [bad EXCEPT !.falseConflict = @ \/ FalseConflict(seen, edited)]
              /\ UNCHANGED <<db, rev, writes>>
        /\ agent' = [phase |-> "idle", snap |-> Zero, snapRev |-> 0]
        /\ UNCHANGED <<exists, page>>
@@ -279,7 +312,7 @@ AtomicWrite(s, v) ==
 -----------------------------------------------------------------------------
 Next ==
     \/ \E p \in Pages :
-        \/ Open(p) \/ Close(p) \/ Save(p) \/ Notice(p) \/ Delete(p)
+        \/ Open(p) \/ Close(p) \/ Save(p) \/ Notice(p) \/ Delete(p) \/ DuplicateClick(p)
         \/ \E s \in Sections : \/ KeepMyEdits(p, s) \/ LoadLatest(p, s)
                                \/ \E v \in Vals : Type(p, s, v)
     \/ AgentRead
@@ -302,7 +335,8 @@ TypeOK ==
                            base : [Sections -> Vals \cup {NoVal}], baseRev : Nat,
                            draft : [Sections -> Vals \cup {NoVal}],
                            warn : [Sections -> BOOLEAN],
-                           latest : [Sections -> Vals \cup {NoVal}], latestRev : Nat]]
+                           latest : [Sections -> Vals \cup {NoVal}], latestRev : Nat,
+                           again : BOOLEAN]]
 
 \* No save overwrites a saved value its writer never saw.
 NoLostUpdate == ~bad.lostUpdate
@@ -319,7 +353,7 @@ UnsavedEditsSurvive == ~bad.draftDropped
 \* unsaved edits and someone else's save changed it.
 WarningsMatchSaved == ~bad.warning
 
-\* No race crashes a page: not a stale save on a deleted record, and not
-\* two people deleting the same record.
+\* No race crashes a page: not a stale save on a deleted record, not two
+\* people deleting the same record, and not a double click on a warning.
 PagesNeverCrash == \A p \in Pages : page[p].state # "crashed"
 =============================================================================

@@ -15,14 +15,26 @@ TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 # Properties the current code is known to break, as RUN:PROPERTY. The check
 # expects each one to fail. Remove an entry once the code is fixed and the
 # check passes it.
-KNOWN_FINDINGS=(convention:NoFalseConflict convention:WarningsMatchSaved)
+KNOWN_FINDINGS=(convention:NoFalseConflict convention:WarningsMatchSaved
+  item:NoLostUpdate location:NoLostUpdate location:PagesNeverCrash convention:PagesNeverCrash
+  stock:AgentCallsNeverCrash
+  guard-item:GuardMatchesUnsaved guard-item:LeavingWithUnsavedWarns
+  guard-location:LeavingWithUnsavedWarns guard-locations:LeavingWithUnsavedWarns
+  guard-convention:GuardMatchesUnsaved guard-convention:LeavingWithUnsavedWarns
+  focus-item:BrowserShowsServerText focus-item:SaveNeverHidesOthersChange
+  focus-location:BrowserShowsServerText focus-location:SaveNeverHidesOthersChange
+  focus-convention:BrowserShowsServerText focus-convention:SaveNeverHidesOthersChange
+  panel-item:PageNeverCrashes panel-convention:PageNeverCrashes
+  suggest-item:SuggestionsShowWhileFocused)
 
 STOCK_PROPERTIES=(NoLostUpdate StockNeverNegative AgentNeverStoresOverMax
   EditPageNeverStoresOverMax MoveKeepsTotal LocationDeleteKeepsStock
-  StaleSaveNeverCrashes UnsavedStockSurvives)
+  StaleSaveNeverCrashes UnsavedStockSurvives AgentCallsNeverCrash)
 SECTION_PROPERTIES=(NoLostUpdate NoFalseConflict UnsavedEditsSurvive
   WarningsMatchSaved PagesNeverCrash)
-RUNS=(stock item location convention)
+RUNS=(stock item notes location convention
+  guard-item guard-location guard-locations guard-convention
+  focus-item focus-location focus-convention panel-item panel-convention suggest-item)
 
 ONLY=
 if [[ ${1:-} == --only ]]; then
@@ -62,7 +74,7 @@ anchor() {
 ITEMS=lib/pinventory/items.ex
 ITEM_LIVE=lib/pinventory_web/live/edit_item_live.ex
 # flag stock RUN NAME VALUE sets model constant NAME for RUN.
-flag() { eval "NAMES_$1+=(\"\$2\")"; printf -v "FLAG_$1_$2" %s "$3"; }
+flag() { local r=${1//-/_}; eval "NAMES_$r+=(\"\$2\")"; printf -v "FLAG_${r}_$2" %s "$3"; }
 both() { [[ $1 == TRUE && $2 == TRUE ]] && echo TRUE || echo FALSE; }
 immediate=$(anchor config/config.exs 'config :pinventory, Pinventory\.Repo, default_transaction_mode: :immediate')
 stock_section=$(anchor lib/pinventory/items/item.ex '@sections \[name: :name, notes: :notes, stock: :item_locations\]')
@@ -88,10 +100,18 @@ stock_dirty=$(anchor $ITEM_LIVE 'defp section_dirty\?\(assigns, :stock\),\s*do: 
 if [[ $splits == TRUE && $stock_dirty == TRUE ]]; then flag stock ReconcileKeepsEditedStock TRUE; else flag stock ReconcileKeepsEditedStock FALSE; fi
 
 
+MCP=lib/pinventory_web/mcp_router.ex
+# change_stock and move_stock error replies: TRUE unless location_name/1
+# reads .name off Locations.get/1 without a nil case.
+if [[ $(anchor $MCP 'defp location_name\(location_id\), do: Locations\.get\(location_id\)\.name') == TRUE ]]; then
+  flag stock ErrorNameNilSafe FALSE; else flag stock ErrorNameNilSafe TRUE; fi
+
 # SectionSaves.tla, item page.
 # Notes is edited, checked, and reconciled by the same code as name: the
 # generic field clause in edited_sections/2 and the notes_dirty? clause of
-# section_dirty?/2, both read below. So the model runs name and stock.
+# section_dirty?/2, both read below. Its MCP tool differs, so the item page
+# runs twice: "item" with name and stock and rename_item, "notes" with notes
+# and stock and edit_notes. All three sections at once is too big to check.
 flag item Sections "{name, stock}"
 flag item AgentSections "{name}"   # rename_item
 flag item AtomicSections "{stock}" # change_stock, move_stock
@@ -114,6 +134,21 @@ nil_page=$(anchor $ITEM_LIVE 'defp reconcile\(socket, nil\) do')
 stale_get=$(anchor $ITEM_LIVE '\{:error, :stale\} ->(?:(?!\n      \{:error).)*?reconcile\(Items\.get_item\(')
 flag item StaleNilSafe "$(both "$nil_page" "$stale_get")"
 flag item DeleteToleratesMissing "$(anchor $ITEMS 'def delete_item\((?:(?!\n  def ).)*?Multi\.delete\(:item, item, stale_error_field: :id\)')"
+# edit_notes checks against the agent's read_notes. rename_item checks only
+# against the item it fetches just before its write, unless it takes the
+# name the agent read.
+notes_checked=$(anchor $MCP 'def edit_notes\((?:(?!\n  def ).)*?Items\.update_item\(\s*session\.assigns\.scope,\s*%\{item \| notes: read_notes\},\s*%\{"notes" => notes\}')
+name_checked=$(anchor $MCP 'def rename_item\(%\{[^}]*"read_name"')
+[[ $name_checked == TRUE ]] && flag item CheckedAgentSections "{name}" || flag item CheckedAgentSections "{}"
+# A second keep or load click after the first: the item page keeps
+# :latest, so the second click finds it.
+if [[ $(anchor $ITEM_LIVE 'def handle_event\("(?:keep_my_edits|load_latest)"(?:(?!\n  def ).)*?assign\(:latest, nil\)') == TRUE ]]; then
+  flag item DuplicateClickSafe FALSE; else flag item DuplicateClickSafe TRUE; fi
+# The notes run: the item run's facts with notes in place of name.
+for k in "${NAMES_item[@]}"; do v="FLAG_item_$k"; flag notes "$k" "${!v}"; done
+FLAG_notes_Sections="{notes, stock}"
+FLAG_notes_AgentSections="{notes}"  # edit_notes
+[[ $notes_checked == TRUE ]] && FLAG_notes_CheckedAgentSections="{notes}" || FLAG_notes_CheckedAgentSections="{}"
 
 # SectionSaves.tla, location page.
 LOCATIONS=lib/pinventory/locations.ex
@@ -134,6 +169,14 @@ loc_nil=$(anchor $LOCATION_LIVE 'defp reconcile\(socket, nil\) do')
 loc_stale_get=$(anchor $LOCATION_LIVE '\{:error, :stale\} ->(?:(?!\n      \{:error).)*?reconcile\(Locations\.get\(')
 flag location StaleNilSafe "$(both "$loc_nil" "$loc_stale_get")"
 flag location DeleteToleratesMissing "$(anchor $LOCATIONS 'def delete\((?:(?!\n  def ).)*?Multi\.delete\(:location, location, stale_error_field: :id\)')"
+# rename_location checks only against the location it fetches just before
+# its write, unless it takes the name the agent read.
+if [[ $(anchor $MCP 'def rename_location\(%\{[^}]*"read_name"') == TRUE ]]; then
+  flag location CheckedAgentSections "{name}"; else flag location CheckedAgentSections "{}"; fi
+# keep_my_edits and load_latest call show_location/2 on :latest, which
+# clears it, with no nil case for a second click.
+if [[ $(anchor $LOCATION_LIVE 'def handle_event\("load_latest", _params, socket\) do\s*\{:noreply, show_location\(socket, socket\.assigns\.latest\)\}') == TRUE ]]; then
+  flag location DuplicateClickSafe FALSE; else flag location DuplicateClickSafe TRUE; fi
 
 # SectionSaves.tla, naming convention page.
 CONVENTION=lib/pinventory/naming_convention.ex
@@ -152,38 +195,97 @@ flag convention ReconcileKeepsDirty "$(anchor $CONVENTION_LIVE 'defp reconcile\(
 flag convention ReconcileClearsWarning FALSE # the unchanged branch returns the socket as it is
 flag convention StaleNilSafe TRUE            # the convention is never deleted
 flag convention DeleteToleratesMissing TRUE
+if [[ $(anchor $MCP 'def edit_naming_convention\((?:(?!\n  def ).)*?NamingConvention\.save\(session\.assigns\.scope, version, text\)') == TRUE ]]; then
+  flag convention CheckedAgentSections "{text}"; else flag convention CheckedAgentSections "{}"; fi
+# keep_my_edits assigns :stale to nil and load_latest calls show_version/2 on
+# it, with no nil case for a second click.
+if [[ $(anchor $CONVENTION_LIVE 'def handle_event\("load_latest", _params, socket\) do\s*\{:noreply, show_version\(socket, socket\.assigns\.stale\)\}') == TRUE ]]; then
+  flag convention DuplicateClickSafe FALSE; else flag convention DuplicateClickSafe TRUE; fi
+
+# EditPageClient.tla: the browser side of each edit page.
+HOOK=assets/js/hooks/unsaved_changes.js
+LOCATIONS_LIVE=lib/pinventory_web/live/locations_live.ex
+same_page=$(anchor $HOOK 'url\.search !== window\.location\.search')
+# The hook re-arms after a confirmed link that kept the page: updated() or a
+# page-loading-stop listener clearing allowNext.
+rearm=$(anchor $HOOK '(?:updated\(\) \{[^}]*allowNext = false|page-loading-stop)')
+back=$(anchor $HOOK 'popstate')
+invalid_dirty=$(anchor $ITEM_LIVE 'defp sync_dirty\((?:(?!\n  defp? ).)*?invalid_quantities')
+if [[ $(anchor $ITEM_LIVE 'def handle_event\("select_suggestion"(?:(?!\n  def ).)*?assign_dirty\(false\)') == TRUE ]]; then
+  suggestion_warns=FALSE; else suggestion_warns=TRUE; fi
+for pg in item location locations convention; do
+  case $pg in
+    item) f=$ITEM_LIVE ;; location) f=$LOCATION_LIVE ;; locations) f=$LOCATIONS_LIVE ;; convention) f=$CONVENTION_LIVE ;;
+  esac
+  r=guard-$pg
+  flag $r Region '"guard"'
+  if [[ $pg == item ]]; then flag $r HasInvalidInput TRUE; flag $r InvalidInputMarksDirty "$invalid_dirty"
+  else flag $r HasInvalidInput FALSE; flag $r InvalidInputMarksDirty TRUE; fi
+  flag $r QueryLinks "$(anchor $f '\bpatch=\{')"
+  flag $r SamePagePrompts "$same_page"
+  flag $r RearmAfterStay "$rearm"
+  flag $r BackWarns "$back"
+  if [[ $pg == item ]]; then flag $r HasSuggestions TRUE; flag $r SuggestionWarns "$suggestion_warns"
+  else flag $r HasSuggestions FALSE; flag $r SuggestionWarns TRUE; fi
+  if [[ $pg != locations ]]; then
+    flag focus-$pg Region '"focus"'
+    flag focus-$pg PatchesFocusedField "$(anchor $f 'phx-patch-focused')"
+  fi
+  if [[ $pg == item || $pg == convention ]]; then
+    flag panel-$pg Region '"panel"'
+    flag panel-$pg HistoryNilSafe "$(anchor $f 'def handle_event\("compare_versions"(?:(?!\n  def ).)*?\bnil\b')"
+  fi
+done
+flag suggest-item Region '"suggest"'
+flag suggest-item HideChecksRef "$(anchor $ITEM_LIVE 'def handle_info\(\{:hide_name_suggestions, ref\}')"
+# A run's unused EditPageClient constants are written as TRUE in its cfg.
+EPC_CONSTANTS=(HasInvalidInput InvalidInputMarksDirty QueryLinks SamePagePrompts RearmAfterStay
+  BackWarns HasSuggestions SuggestionWarns PatchesFocusedField HistoryNilSafe HideChecksRef)
 
 echo "code facts (model constants):"
 for r in "${RUNS[@]}"; do
   echo "  $r:"
-  eval "names=(\"\${NAMES_$r[@]}\")"
-  for k in "${names[@]}"; do v="FLAG_${r}_$k"; printf '    %-26s %s\n' "$k" "${!v}"; done
+  eval "names=(\"\${NAMES_${r//-/_}[@]}\")"
+  for k in "${names[@]}"; do v="FLAG_${r//-/_}_$k"; printf '    %-26s %s\n' "$k" "${!v}"; done
 done
 
 rm -rf "$OUT" && mkdir -p "$OUT"
 cp "$SKILL_DIR"/model/*.tla "$OUT/"
 
-module_for() { [[ $1 == stock ]] && echo StockEdits || echo SectionSaves; }
+module_for() {
+  case $1 in
+    stock) echo StockEdits ;;
+    guard-* | focus-* | panel-* | suggest-*) echo EditPageClient ;;
+    *) echo SectionSaves ;;
+  esac
+}
 
 write_cfg() {
   local r=$1 name=$2; shift 2
   {
     echo "SPECIFICATION Spec"
     echo "CONSTANTS"
-    echo "  Pages = {p1, p2}"
-    if [[ $r == stock ]]; then
+    [[ $(module_for "$r") == EditPageClient ]] || echo "  Pages = {p1, p2}"
+    if [[ $(module_for "$r") == EditPageClient ]]; then
+      echo "  Vals = {v1, v2, v3}"
+    elif [[ $r == stock ]]; then
       echo "  Locs = {l1, l2}"
       echo "  Max = 1"
       echo "  MaxWrites = 2"
     else
       echo "  Vals = {v1, v2, v3}"
       echo "  NoVal = none"
-      echo "  MaxWrites = $([[ $r == item ]] && echo 2 || echo 3)"
+      echo "  MaxWrites = $([[ $r == item || $r == notes ]] && echo 2 || echo 3)"
     fi
-    eval "names=(\"\${NAMES_$r[@]}\")"
-    for k in "${names[@]}"; do v="FLAG_${r}_$k"; echo "  $k = ${!v}"; done
-    echo "CONSTRAINT StateBound"
-    echo "SYMMETRY Symmetry"
+    eval "names=(\"\${NAMES_${r//-/_}[@]}\")"
+    for k in "${names[@]}"; do v="FLAG_${r//-/_}_$k"; echo "  $k = ${!v}"; done
+    if [[ $(module_for "$r") == EditPageClient ]]; then
+      for k in "${EPC_CONSTANTS[@]}"; do [[ " ${names[*]} " == *" $k "* ]] || echo "  $k = TRUE"; done
+    fi
+    if [[ $(module_for "$r") != EditPageClient ]]; then
+      echo "CONSTRAINT StateBound"
+      echo "SYMMETRY Symmetry"
+    fi
     echo "CHECK_DEADLOCK FALSE"
     echo "INVARIANT TypeOK $*"
   } >"$OUT/$name.cfg"
@@ -214,13 +316,20 @@ fi
 status=0
 start=$SECONDS
 for r in "${RUNS[@]}"; do
-  if [[ $r == stock ]]; then props=("${STOCK_PROPERTIES[@]}"); else props=("${SECTION_PROPERTIES[@]}"); fi
+  case $r in
+    stock) props=("${STOCK_PROPERTIES[@]}") ;;
+    guard-*) props=(GuardMatchesUnsaved LeavingWithUnsavedWarns) ;;
+    focus-*) props=(BrowserShowsServerText SaveNeverHidesOthersChange) ;;
+    panel-*) props=(PageNeverCrashes) ;;
+    suggest-*) props=(SuggestionsShowWhileFocused) ;;
+    *) props=("${SECTION_PROPERTIES[@]}") ;;
+  esac
   expected=()
   for p in "${props[@]}"; do is_known "$r:$p" || expected+=("$p"); done
   [[ -n $ONLY ]] && expected=("${ONLY#*:}")
   result=$(run "$r" "$r" "${expected[@]}")
   case $result in
-    none) echo "PASS  $r: ${expected[*]}" ;;
+    none) echo "PASS  $r: ${expected[*]:-TypeOK only, every rule here is a known finding}" ;;
     tool-error) echo "TOOL ERROR, see $OUT/$r.out"; status=2 ;;
     *) echo "FAIL  $r:$result (counterexample: $OUT/$r.out)"; [[ $status == 0 ]] && status=1 ;;
   esac

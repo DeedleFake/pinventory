@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Model-checks .cursor/skills/verify-live-views/model/LiveViews.tla with TLC,
+# once per page list: "locations", "location", "item", "items", "invites".
+# The model's guard constants are read from the code, so adding a guard in
+# the code turns its constant TRUE and the check shows what that fixes.
+set -euo pipefail
+
+die() { echo "error: $*" >&2; exit 2; }
+
+# Same tla2tools release and cache as verify-save-conflicts.
+TLA_VERSION=1.7.4
+TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+
+# Rules the current code is known to break, as RUN:RULE. The check expects
+# each one to fail. Remove an entry once the code is fixed and the check
+# passes it.
+KNOWN_FINDINGS=(
+  locations:ViewNeverCrashes locations:CaughtUpViewMatchesStore
+  location:CaughtUpViewMatchesStore location:NoStaleRefusal
+  item:CaughtUpViewMatchesStore item:NoStaleRefusal
+  items:CaughtUpViewMatchesStore items:NoStaleRefusal
+  invites:CaughtUpViewMatchesStore invites:NoStaleRefusal
+)
+RULES=(ViewNeverCrashes CaughtUpViewMatchesStore NoStaleRefusal)
+RUNS=(locations location item items invites)
+
+ONLY=
+if [[ ${1:-} == --only ]]; then
+  ONLY=${2:?usage: check-live-views [--only RUN:RULE]}
+  [[ $ONLY == *:* ]] || die "--only takes RUN:RULE, with RUN one of ${RUNS[*]}"
+fi
+
+ROOT=$(git rev-parse --show-toplevel)
+SKILL_DIR="$ROOT/.cursor/skills/verify-live-views"
+OUT="$ROOT/tmp/verify-live-views"
+WORKERS=${TLC_WORKERS:-auto}
+
+command -v java >/dev/null || die "java not found. Install a JDK 11 or newer (for example: mise use java@temurin-21)."
+command -v perl >/dev/null || die "perl not found."
+
+JAR=${TLA2TOOLS_JAR:-"${XDG_CACHE_HOME:-$HOME/.cache}/pinventory/tla2tools-$TLA_VERSION.jar"}
+if [[ ! -f "$JAR" ]]; then
+  mkdir -p "$(dirname "$JAR")"
+  echo "downloading tla2tools.jar $TLA_VERSION to $JAR"
+  curl -fsSL -o "$JAR.part" "https://github.com/tlaplus/tlaplus/releases/download/v$TLA_VERSION/tla2tools.jar"
+  mv "$JAR.part" "$JAR"
+fi
+if command -v sha256sum >/dev/null; then sum=$(sha256sum "$JAR" | cut -d' ' -f1); else sum=$(shasum -a 256 "$JAR" | cut -d' ' -f1); fi
+[[ "$sum" == "$TLA_SHA256" ]] || die "$JAR has sha256 $sum, expected $TLA_SHA256. Delete it and rerun."
+
+# anchor FILE REGEX: TRUE when REGEX (Perl, /s) matches FILE.
+anchor() { perl -0777 -ne "exit(/$2/s ? 0 : 1)" "$ROOT/$1" && echo TRUE || echo FALSE; }
+neg() { [[ $1 == TRUE ]] && echo FALSE || echo TRUE; }
+
+# Code facts, per run: Kind, Subscribes, ToleratesMissing, RefreshOnRefusal.
+# A FALSE means the guard is missing, or the code moved and the regex needs
+# updating. SKILL.md says how to tell.
+LOCATIONS_LIVE=lib/pinventory_web/live/locations_live.ex
+LOCATION_LIVE=lib/pinventory_web/live/location_live.ex
+ITEM_LIVE=lib/pinventory_web/live/edit_item_live.ex
+ITEMS_LIVE=lib/pinventory_web/live/items_live.ex
+SETTINGS=lib/pinventory_web/live/user_live/settings.ex
+declare -A F
+set_run() { F[$1:Kind]=$2; F[$1:Subscribes]=$3; F[$1:ToleratesMissing]=$4; F[$1:RefreshOnRefusal]=$5; }
+
+# locations: the floor tabs. select_floor ends in FloorPlans.get_floor!/1.
+set_run locations '"pick"' \
+  "$(anchor $LOCATIONS_LIVE '(?:PubSub|LiveEdits)\.subscribe\(')" \
+  "$(neg "$(anchor $LOCATIONS_LIVE 'FloorPlans\.get_floor!\(')")" \
+  FALSE
+# location: the items here. open_delete_modal/1 refuses while :has_items?.
+set_run location '"block"' \
+  "$(anchor $LOCATION_LIVE 'subscribe\(\{:item\b')" \
+  TRUE \
+  "$(anchor $LOCATION_LIVE 'defp open_delete_modal\((?:(?!\n  defp? ).)*?refresh_location_items')"
+# item: @locations, from Locations.list() at load. A save with stock at a
+# deleted location is refused by validate_locations_exist/3.
+set_run item '"pick"' \
+  "$(anchor $ITEM_LIVE 'subscribe\(\{?:locations?\b')" \
+  "$(anchor lib/pinventory/items.ex 'defp validate_locations_exist\(repo,')" \
+  "$(anchor $ITEM_LIVE 'ItemLocation\{\}\} = changeset\} ->(?:(?!\n      \{:error).)*?Locations\.list\(')"
+# items: the location filter options, from mount/3.
+set_run items '"pick"' \
+  "$(anchor $ITEMS_LIVE 'subscribe\(')" \
+  TRUE \
+  "$(anchor $ITEMS_LIVE 'def handle_params\((?:(?!\n  def ).)*?location_options')"
+# invites: the Users tab's pending invites stream, from load_tab(:users).
+set_run invites '"pick"' \
+  "$(anchor $SETTINGS 'subscribe\([^)]*invite')" \
+  "$(anchor $SETTINGS 'def handle_event\("revoke"(?:(?!\n  def ).)*?\{:error, _\} ->')" \
+  "$(anchor $SETTINGS 'def handle_event\("revoke"(?:(?!\n  def ).)*?\{:error, _\} ->[^\n]*\n[^\n]*stream\(socket, :invites')"
+FACTS=(Kind Subscribes ToleratesMissing RefreshOnRefusal)
+
+echo "code facts (model constants):"
+for r in "${RUNS[@]}"; do
+  printf '  %-10s' "$r:"; for k in "${FACTS[@]}"; do printf ' %s=%s' "$k" "${F[$r:$k]}"; done; echo
+done
+
+rm -rf "$OUT" && mkdir -p "$OUT"
+cp "$SKILL_DIR"/model/*.tla "$OUT/"
+
+write_cfg() {
+  local r=$1 name=$2; shift 2
+  {
+    echo "SPECIFICATION Spec"
+    echo "CONSTANTS"
+    echo "  Rows = {r1, r2}"
+    echo "  MaxChanges = 2"
+    for k in "${FACTS[@]}"; do echo "  $k = ${F[$r:$k]}"; done
+    echo "SYMMETRY Symmetry"
+    echo "CHECK_DEADLOCK FALSE"
+    echo "INVARIANT TypeOK $*"
+  } >"$OUT/$name.cfg"
+}
+
+# run RUN NAME RULES...: prints the violated rule, "none", or "tool-error".
+run() {
+  local r=$1 name=$2; shift 2
+  write_cfg "$r" "$name" "$@"
+  (cd "$OUT" && java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -config "$name.cfg" \
+    -workers "$WORKERS" -metadir "$OUT/meta-$name" -nowarning LiveViews.tla) >"$OUT/$name.out" 2>&1 || true
+  if grep -q '^Model checking completed. No error has been found.' "$OUT/$name.out"; then echo none
+  elif v=$(grep -oE '^Error: Invariant [A-Za-z]+ is violated' "$OUT/$name.out" | awk '{print $3}'); [[ -n $v ]]; then echo "$v"
+  else echo tool-error; fi
+}
+
+is_known() { local x; for x in "${KNOWN_FINDINGS[@]}"; do [[ $x == "$1" ]] && return 0; done; return 1; }
+
+if [[ -n $ONLY ]]; then RUNS=("${ONLY%%:*}"); KNOWN_FINDINGS=(); fi
+
+status=0
+start=$SECONDS
+for r in "${RUNS[@]}"; do
+  expected=()
+  for p in "${RULES[@]}"; do is_known "$r:$p" || expected+=("$p"); done
+  [[ -n $ONLY ]] && expected=("${ONLY#*:}")
+  result=$(run "$r" "$r" "${expected[@]}")
+  case $result in
+    none) echo "PASS  $r: ${expected[*]:-TypeOK only, every rule here is a known finding}" ;;
+    tool-error) echo "TOOL ERROR, see $OUT/$r.out"; status=2 ;;
+    *) echo "FAIL  $r:$result (counterexample: $OUT/$r.out)"; [[ $status == 0 ]] && status=1 ;;
+  esac
+done
+
+for f in "${KNOWN_FINDINGS[@]}"; do
+  r=${f%%:*} p=${f#*:} name=${f/:/-}
+  got=$(run "$r" "$name" "$p")
+  case $got in
+    "$p") echo "KNOWN FINDING still present: $f (counterexample: $OUT/$name.out)" ;;
+    none) echo "FIXED? $f now passes. Confirm the fix with a test, then remove it from KNOWN_FINDINGS and the findings in SKILL.md."; status=1 ;;
+    tool-error) echo "TOOL ERROR, see $OUT/$name.out"; status=2 ;;
+    *) echo "FAIL  $r:$got while checking $f (counterexample: $OUT/$name.out)"; [[ $status == 0 ]] && status=1 ;;
+  esac
+done
+echo "model checked in $((SECONDS - start))s"
+
+# Coverage drift: covered code changed since the sync commit in SKILL.md.
+sync=$(sed -n 's/^Sync commit: `\([0-9a-f]*\)`.*/\1/p' "$SKILL_DIR/SKILL.md")
+covered=$(sed -n 's/^- `\([^`]*\)`:.*/\1/p' "$SKILL_DIR/SKILL.md" | sort -u)
+if [[ -n $sync ]] && git -C "$ROOT" cat-file -e "$sync^{commit}" 2>/dev/null; then
+  # shellcheck disable=SC2086
+  drift=$(cd "$ROOT" && git diff --name-only "$sync" -- $covered)
+  if [[ -n $drift ]]; then
+    echo "covered code changed since sync commit $sync, so recheck the model against it:"
+    echo "$drift" | sed 's/^/  /'
+  fi
+else
+  echo "warning: sync commit '$sync' from SKILL.md is not in this clone; cannot check coverage drift."
+fi
+
+exit $status
